@@ -1,0 +1,308 @@
+package automi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"iter"
+	"runtime"
+	"sync"
+)
+
+type parConfig struct {
+	workers    int
+	ordered    bool
+	bufferSize int
+}
+
+// ParOption configures ParMap concurrency, ordering, and buffering.
+type ParOption func(*parConfig)
+
+// Workers sets the number of concurrent worker goroutines used by ParMap.
+func Workers(n int) ParOption {
+	return func(c *parConfig) {
+		if n > 0 {
+			c.workers = n
+		}
+	}
+}
+
+// Ordered configures ParMap to emit transformed items in their original input order
+// using a bounded in-flight window.
+func Ordered() ParOption {
+	return func(c *parConfig) {
+		c.ordered = true
+	}
+}
+
+// BufferSize sets the maximum number of buffered or in-flight items in ParMap.
+func BufferSize(n int) ParOption {
+	return func(c *parConfig) {
+		if n > 0 {
+			c.bufferSize = n
+		}
+	}
+}
+
+func callSafe[In, Out any](ctx context.Context, fn func(context.Context, In) (Out, error), in In) (out Out, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			var zero Out
+			out = zero
+			err = fmt.Errorf("automi: worker panic: %v", r)
+		}
+	}()
+	return fn(ctx, in)
+}
+
+// ParMap applies fn across a bounded pool of worker goroutines.
+// Returning ErrSkip from fn drops that item; any other error or panic cancels siblings and halts the stream.
+func (s Stream[T]) ParMap[U any](fn func(context.Context, T) (U, error), opts ...ParOption) Stream[U] {
+	if fn == nil {
+		return errStream[U](ErrNilFunc)
+	}
+	cfg := parConfig{workers: max(runtime.GOMAXPROCS(0), 1)}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	if cfg.ordered {
+		return parMapOrdered(s, fn, cfg)
+	}
+	return parMapUnordered(s, fn, cfg)
+}
+
+type parResult[U any] struct {
+	val U
+	err error
+}
+
+func parMapUnordered[T, U any](s Stream[T], fn func(context.Context, T) (U, error), cfg parConfig) Stream[U] {
+	bufCap := cfg.workers
+	if cfg.bufferSize > 0 {
+		bufCap = cfg.bufferSize
+	}
+
+	return Stream[U]{seq: func(ctx context.Context) iter.Seq2[U, error] {
+		return func(yield func(U, error) bool) {
+			innerCtx, cancel := context.WithCancel(ctx)
+			jobs := make(chan T, bufCap)
+			results := make(chan parResult[U], bufCap)
+
+			var feederWG sync.WaitGroup
+			var workerWG sync.WaitGroup
+			var closerWG sync.WaitGroup
+
+			defer func() {
+				cancel()
+				closerWG.Wait()
+			}()
+
+			feederWG.Add(1)
+			go func() {
+				defer feederWG.Done()
+				defer close(jobs)
+				for item, err := range s.iter(innerCtx) {
+					if err != nil {
+						select {
+						case results <- parResult[U]{err: err}:
+						case <-innerCtx.Done():
+						}
+						return
+					}
+					select {
+					case jobs <- item:
+					case <-innerCtx.Done():
+						return
+					}
+				}
+			}()
+
+			workerWG.Add(cfg.workers)
+			for range cfg.workers {
+				go func() {
+					defer workerWG.Done()
+					for {
+						select {
+						case <-innerCtx.Done():
+							return
+						case item, ok := <-jobs:
+							if !ok {
+								return
+							}
+							out, err := callSafe(innerCtx, fn, item)
+							if errors.Is(err, ErrSkip) {
+								continue
+							}
+							select {
+							case results <- parResult[U]{val: out, err: err}:
+							case <-innerCtx.Done():
+								return
+							}
+						}
+					}
+				}()
+			}
+
+			closerWG.Add(1)
+			go func() {
+				defer closerWG.Done()
+				feederWG.Wait()
+				workerWG.Wait()
+				close(results)
+			}()
+
+			for res := range results {
+				if res.err != nil {
+					var zero U
+					yield(zero, res.err)
+					return
+				}
+				if !yield(res.val, nil) {
+					return
+				}
+			}
+		}
+	}}
+}
+
+type orderedJob[T any] struct {
+	seq uint64
+	val T
+}
+
+type orderedResult[U any] struct {
+	seq  uint64
+	val  U
+	err  error
+	skip bool
+}
+
+func parMapOrdered[T, U any](s Stream[T], fn func(context.Context, T) (U, error), cfg parConfig) Stream[U] {
+	maxInFlight := max(cfg.workers*2, 16)
+	if cfg.bufferSize > 0 {
+		maxInFlight = cfg.bufferSize
+	}
+
+	return Stream[U]{seq: func(ctx context.Context) iter.Seq2[U, error] {
+		return func(yield func(U, error) bool) {
+			innerCtx, cancel := context.WithCancel(ctx)
+			// Semaphore bounds total in-flight jobs + buffered out-of-order results to maxInFlight.
+			sem := make(chan struct{}, maxInFlight)
+			jobs := make(chan orderedJob[T], cfg.workers)
+			results := make(chan orderedResult[U], maxInFlight)
+
+			var feederWG sync.WaitGroup
+			var workerWG sync.WaitGroup
+			var closerWG sync.WaitGroup
+
+			defer func() {
+				cancel()
+				closerWG.Wait()
+			}()
+
+			feederWG.Add(1)
+			go func() {
+				defer feederWG.Done()
+				defer close(jobs)
+				var seqNo uint64
+				for item, err := range s.iter(innerCtx) {
+					select {
+					case sem <- struct{}{}:
+					case <-innerCtx.Done():
+						return
+					}
+					if err != nil {
+						select {
+						case results <- orderedResult[U]{seq: seqNo, err: err}:
+						case <-innerCtx.Done():
+						}
+						return
+					}
+					select {
+					case jobs <- orderedJob[T]{seq: seqNo, val: item}:
+						seqNo++
+					case <-innerCtx.Done():
+						return
+					}
+				}
+			}()
+
+			workerWG.Add(cfg.workers)
+			for range cfg.workers {
+				go func() {
+					defer workerWG.Done()
+					for {
+						select {
+						case <-innerCtx.Done():
+							return
+						case job, ok := <-jobs:
+							if !ok {
+								return
+							}
+							out, err := callSafe(innerCtx, fn, job.val)
+							res := orderedResult[U]{seq: job.seq}
+							if errors.Is(err, ErrSkip) {
+								res.skip = true
+							} else {
+								res.val = out
+								res.err = err
+							}
+							select {
+							case results <- res:
+							case <-innerCtx.Done():
+								return
+							}
+						}
+					}
+				}()
+			}
+
+			closerWG.Add(1)
+			go func() {
+				defer closerWG.Done()
+				feederWG.Wait()
+				workerWG.Wait()
+				close(results)
+			}()
+
+			pending := make(map[uint64]orderedResult[U])
+			var nextSeq uint64
+
+			emit := func(r orderedResult[U]) bool {
+				<-sem
+				nextSeq++
+				if r.err != nil {
+					var zero U
+					yield(zero, r.err)
+					return false
+				}
+				if r.skip {
+					return true
+				}
+				return yield(r.val, nil)
+			}
+
+			for res := range results {
+				if res.seq == nextSeq {
+					if !emit(res) {
+						return
+					}
+					for {
+						queued, ok := pending[nextSeq]
+						if !ok {
+							break
+						}
+						delete(pending, nextSeq)
+						if !emit(queued) {
+							return
+						}
+					}
+					continue
+				}
+				pending[res.seq] = res
+			}
+		}
+	}}
+}
