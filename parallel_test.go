@@ -229,3 +229,50 @@ func TestParMapOrdered(t *testing.T) {
 		})
 	})
 }
+
+func TestParMapParentCancellation(t *testing.T) {
+	for _, ordered := range []bool{false, true} {
+		name := "unordered"
+		if ordered {
+			name = "ordered"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				in := make(chan int)
+
+				go func() {
+					in <- 1
+					<-ctx.Done()
+				}()
+
+				var opts []automi.ParOption
+				opts = append(opts, automi.Workers(2))
+				if ordered {
+					opts = append(opts, automi.Ordered())
+				}
+
+				var gotErr error
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					_, gotErr = automi.FromChan(in).
+						ParMap(func(c context.Context, v int) (int, error) {
+							<-c.Done()
+							// Even if worker returns ErrSkip on shutdown, parent cancellation must propagate.
+							return 0, automi.ErrSkip
+						}, opts...).
+						Collect(ctx)
+				}()
+
+				synctest.Wait()
+				cancel()
+				<-done
+
+				if !errors.Is(gotErr, context.Canceled) {
+					t.Fatalf("Collect() err = %v, want context.Canceled", gotErr)
+				}
+			})
+		})
+	}
+}

@@ -124,6 +124,9 @@ func parMapUnordered[T, U any](s Stream[T], fn func(context.Context, T) (U, erro
 				go func() {
 					defer workerWG.Done()
 					for {
+						if innerCtx.Err() != nil {
+							return
+						}
 						select {
 						case <-innerCtx.Done():
 							return
@@ -162,6 +165,10 @@ func parMapUnordered[T, U any](s Stream[T], fn func(context.Context, T) (U, erro
 				if !yield(res.val, nil) {
 					return
 				}
+			}
+			if cerr := innerCtx.Err(); cerr != nil {
+				var zero U
+				yield(zero, cerr)
 			}
 		}
 	}}
@@ -234,6 +241,9 @@ func parMapOrdered[T, U any](s Stream[T], fn func(context.Context, T) (U, error)
 				go func() {
 					defer workerWG.Done()
 					for {
+						if innerCtx.Err() != nil {
+							return
+						}
 						select {
 						case <-innerCtx.Done():
 							return
@@ -302,6 +312,10 @@ func parMapOrdered[T, U any](s Stream[T], fn func(context.Context, T) (U, error)
 					continue
 				}
 				pending[res.seq] = res
+			}
+			if cerr := innerCtx.Err(); cerr != nil {
+				var zero U
+				yield(zero, cerr)
 			}
 		}
 	}}
