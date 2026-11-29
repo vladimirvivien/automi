@@ -1,0 +1,207 @@
+package automi
+
+import (
+	"bufio"
+	"context"
+	"encoding/csv"
+	"errors"
+	"io"
+	"iter"
+	"slices"
+)
+
+const defaultChunkSize = 32 * 1024
+
+var (
+	// ErrNilReader indicates a nil io.Reader was passed to an I/O source.
+	ErrNilReader = errors.New("automi: nil reader")
+	// ErrNilWriter indicates a nil io.Writer was passed to an I/O sink.
+	ErrNilWriter = errors.New("automi: nil writer")
+)
+
+type csvConfig struct {
+	comma      rune
+	skipHeader bool
+}
+
+// CSVOption configures FromCSV and ToCSV formatting and parsing behavior.
+type CSVOption func(*csvConfig)
+
+// Comma sets the field delimiter rune for CSV reading or writing.
+func Comma(r rune) CSVOption {
+	return func(c *csvConfig) {
+		if r > 0 {
+			c.comma = r
+		}
+	}
+}
+
+// SkipHeader causes FromCSV to discard the first non-empty record before emitting rows.
+func SkipHeader() CSVOption {
+	return func(c *csvConfig) {
+		c.skipHeader = true
+	}
+}
+
+// FromCSV streams CSV rows from r as []string slices.
+func FromCSV(r io.Reader, opts ...CSVOption) Stream[[]string] {
+	if r == nil {
+		return errStream[[]string](ErrNilReader)
+	}
+	var cfg csvConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
+	return Stream[[]string]{seq: func(ctx context.Context) iter.Seq2[[]string, error] {
+		return func(yield func([]string, error) bool) {
+			cr := csv.NewReader(r)
+			if cfg.comma > 0 {
+				cr.Comma = cfg.comma
+			}
+
+			if cfg.skipHeader {
+				if cerr := ctx.Err(); cerr != nil {
+					yield(nil, cerr)
+					return
+				}
+				if _, err := cr.Read(); err != nil {
+					if errors.Is(err, io.EOF) {
+						return
+					}
+					yield(nil, err)
+					return
+				}
+			}
+
+			for {
+				if cerr := ctx.Err(); cerr != nil {
+					yield(nil, cerr)
+					return
+				}
+				rec, err := cr.Read()
+				if err != nil {
+					if errors.Is(err, io.EOF) {
+						return
+					}
+					yield(nil, err)
+					return
+				}
+				if !yield(rec, nil) {
+					return
+				}
+			}
+		}
+	}}
+}
+
+// FromLines streams text lines from r using bufio.Scanner.
+func FromLines(r io.Reader) Stream[string] {
+	if r == nil {
+		return errStream[string](ErrNilReader)
+	}
+	return Stream[string]{seq: func(ctx context.Context) iter.Seq2[string, error] {
+		return func(yield func(string, error) bool) {
+			sc := bufio.NewScanner(r)
+			for sc.Scan() {
+				if cerr := ctx.Err(); cerr != nil {
+					yield("", cerr)
+					return
+				}
+				if !yield(sc.Text(), nil) {
+					return
+				}
+			}
+			if err := sc.Err(); err != nil {
+				yield("", err)
+			}
+		}
+	}}
+}
+
+// FromReader streams chunks read from r as fresh []byte slices up to chunkSize bytes each.
+// Defaults to 32 KiB chunks when chunkSize <= 0.
+func FromReader(r io.Reader, chunkSize int) Stream[[]byte] {
+	if r == nil {
+		return errStream[[]byte](ErrNilReader)
+	}
+	if chunkSize <= 0 {
+		chunkSize = defaultChunkSize
+	}
+	return Stream[[]byte]{seq: func(ctx context.Context) iter.Seq2[[]byte, error] {
+		return func(yield func([]byte, error) bool) {
+			buf := make([]byte, chunkSize)
+			for {
+				if cerr := ctx.Err(); cerr != nil {
+					yield(nil, cerr)
+					return
+				}
+				n, err := r.Read(buf)
+				if n > 0 {
+					if !yield(slices.Clone(buf[:n]), nil) {
+						return
+					}
+				}
+				if err != nil {
+					if errors.Is(err, io.EOF) {
+						return
+					}
+					yield(nil, err)
+					return
+				}
+			}
+		}
+	}}
+}
+
+// ToCSV returns a Sink that writes []string rows to w as CSV and flushes on completion.
+func ToCSV(w io.Writer, opts ...CSVOption) Sink[[]string] {
+	var cfg csvConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	return SinkFunc[[]string](func(_ context.Context, seq iter.Seq2[[]string, error]) error {
+		if w == nil {
+			return ErrNilWriter
+		}
+		cw := csv.NewWriter(w)
+		if cfg.comma > 0 {
+			cw.Comma = cfg.comma
+		}
+
+		for row, err := range seq {
+			if err != nil {
+				cw.Flush()
+				return err
+			}
+			if werr := cw.Write(row); werr != nil {
+				cw.Flush()
+				return werr
+			}
+		}
+		cw.Flush()
+		return cw.Error()
+	})
+}
+
+// ToWriter returns a Sink that writes []byte or string items directly to w.
+func ToWriter[T ~[]byte | ~string](w io.Writer) Sink[T] {
+	return SinkFunc[T](func(_ context.Context, seq iter.Seq2[T, error]) error {
+		if w == nil {
+			return ErrNilWriter
+		}
+		for v, err := range seq {
+			if err != nil {
+				return err
+			}
+			if _, werr := w.Write([]byte(v)); werr != nil {
+				return werr
+			}
+		}
+		return nil
+	})
+}

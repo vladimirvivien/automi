@@ -2,290 +2,176 @@
     <img src="./docs/automi-logo.png" alt="automi">
 </h1>
 
-<h4 align="center">Stream Processing API for Go</h4>
+<h4 align="center">Lightweight, errgroup-style streaming toolkit for Go 1.27</h4>
 <br/>
 
-[![GoDoc](https://godoc.org/github.com/vladimirvivien/automi?status.svg)](https://godoc.org/github.com/vladimirvivien/automi)
+[![Go Reference](https://pkg.go.dev/badge/github.com/vladimirvivien/automi.svg)](https://pkg.go.dev/github.com/vladimirvivien/automi)
 [![Workflow](https://github.com/vladimirvivien/automi/actions/workflows/build-test.yaml/badge.svg)](https://github.com/vladimirvivien/automi/actions)
 [![Go Report Card](https://goreportcard.com/badge/github.com/vladimirvivien/automi)](https://goreportcard.com/report/github.com/vladimirvivien/automi)
 
-Automi is a Go package for processing streams of data. It enables composing powerful data pipelines by chaining operations that are applied to each element flowing through the stream. The project has been completely re-implemented to leverage Go's generics support, bringing significant advantages:
+Automi is a single-package, zero-dependency Go streaming toolkit built on **Go 1.27 generic methods** and **`iter.Seq2[T, error]`**. Rather than acting as a heavyweight processing framework, Automi gives you structured-concurrency primitives—bounded worker pools, size-or-time batching, overflow-aware buffering, typed error recovery, and leak-free stream combining—that drop directly into ordinary Go code and connect any streamable source to any sink.
 
-- **Type safety across the entire pipeline**: Compile-time type checking eliminates runtime type assertions and conversions
-- **Enhanced developer experience**: Better IDE autocompletion and error detection during development
-- **Reduced boilerplate**: No more manual type casting or interface{} conversions
-- **Improved performance**: Elimination of runtime type checks and assertions leads to more efficient execution
+## Why Automi
 
-With generics, you can now create strongly-typed streams where each operation's input and output types are verified by the compiler, catching errors early and making your stream processing code more robust and maintainable.
+Hand-rolling concurrent data pipelines in Go mixes tricky invariants into business logic: bounded in-flight ordering, idle-timer batch flushing, worker panic recovery, and clean goroutine teardown on early exit. Automi packages those mechanics behind a compile-time type-safe `Stream[T]` value with zero third-party dependencies, so every pipeline compiles cleanly without runtime type assertions or reflection.
 
-## Concept
+- **Compile-time type safety end-to-end:** `Stream[T]` methods verify input and output types across every stage at compile time.
+- **Lazy iterator fusion for synchronous steps:** `Filter`, `Map`, `TryMap`, `FlatMap`, `Take`, `Drop`, `Tap`, and `Through` compose directly over `iter.Seq2[T, error]` without spawning goroutines or allocating channels.
+- **Structured concurrency at async boundaries:** `ParMap`, timed `Batch`, `Buffer`, `Debounce`, `Merge`, `Zip`, and `FanOut` manage bounded channels under a child `context.Context` and wait for every goroutine to exit before returning—including when you `break` out of a `for range` loop early.
+- **Thin source and sink seams:** `Source[T]`, `Sink[T]`, `SinkFunc[T]`, and `FromFunc` connect local slices, channels, iterators, and files—or external brokers, RPC streams, and database drivers—without adding external dependencies to `automi`.
 
-Automi implements a data processing pipeline using a streaming architecture. Data flows through a series of connected components that process each element as it passes through. This approach enables efficient handling of large datasets without loading everything into memory at once.
+## Installation
 
-<h1 align="center">
-    <img src="./docs/automi-stream.png" alt="Automi streaming concepts">
-</h1>
+Automi requires **Go 1.27** or later for concrete generic methods on `Stream[T]`. Install the root package with:
 
+```sh
+go get github.com/vladimirvivien/automi
+```
 
+## Quick Start
 
-The Automi API is built around four key primitives:
-
-- *Source*: The entry point that emits data elements into the stream. Sources can read from files, channels, slices, or any data provider.
-- *Stream*: The central abstraction that coordinates the flow of data. It connects the source to operations and ultimately to a sink.
-- *Operations*: Processing steps applied to each element in the stream. These include transformations (map), filters, aggregations, and windowing operations.
-- *Sink*: The termination point that consumes the processed data. Sinks can write to files, collect results into slices, or forward data to other systems.
-
-Data flows through this pipeline in a single direction: from source → through operations → to sink. Each operation receives data, processes it, and passes the result to the next stage.
-
-Automi streams use Go channels internally to route data, providing built-in concurrency safety and automatic back-pressure handling. When a downstream component processes data more slowly, upstream components naturally slow down to match the pace, preventing memory overflow.
-
-## Using Automi
-
-Now, let us explore some examples and see how easy it is to use Automi to process data streams.  
-
->See [automi-eamples](https://github.com/vladimirvivien/automi-examples) for a collection of all Automi examples.
-
-As an introduction to Automi, let us explore a simple example that uses all primitives of the API to compose and express stream operations. 
-
-The following code snippet:
-* Streams individual rune values from a slice source
-* Applies a `Filter` operation to keep only uppercase ASCII letters
-* Maps each rune to its string representation
-* Batches the results
-* And finally sorts the result alphabetically
+A pipeline begins at a source constructor (`From*`), chains transformations directly on `Stream[T]`, and runs only when attached to a terminal (`Into`, `Collect`, `Each`, `Reduce`, `GroupBy`, or `All`).
 
 ```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/vladimirvivien/automi"
+)
+
+type Record struct {
+	ID    string
+	Value int
+}
+
 func main() {
-	// Define slice source
-	slice := sources.Slice([]rune(`B世!ぽ@opqDQRS#$%^&*()ᅖ4x5Њ8yzUd90E12a3ᇳFGHmIザJuKLMᇙNO6PTnVWXѬYZbcef7ghijCklrAstvw`))
+	csvInput := "id,val\n1,10\n2,bad\n3,30\n4,5\n"
 
-	// creates stream from the source
-	strm := stream.From(slice)
+	// Wrap a fallible transform with retries, a circuit breaker, and a typed dead-letter handler.
+	parseStep := automi.Do(func(_ context.Context, row []string) (Record, error) {
+		v, err := strconv.Atoi(row[1])
+		if err != nil {
+			return Record{}, err
+		}
+		return Record{ID: row[0], Value: v}, nil
+	}).
+		Retry(3, 50*time.Millisecond, automi.Jitter(0.2)).
+		CircuitBreaker(5, 30*time.Second).
+		OnError(func(_ context.Context, row []string, err error) error {
+			fmt.Fprintf(os.Stderr, "skipped row %v: %v\n", row, err)
+			return nil
+		})
 
-	// Define stream operations
-	strm.Run(
-		exec.Filter(func(_ context.Context, item rune) bool {
-			return item >= 65 && item < (65+26) // remove unwanted chars
-		}),
-		
-		exec.Map(func(_ context.Context, item rune) string {
-			return string(item) // map rune to string
-		}),
+	ctx := context.Background()
 
-		// batch incoming string items into []string
-		window.Batch[string](),
+	// Parallel enrichment preserving input order, followed by filtering and rate limiting.
+	records := automi.FromCSV(strings.NewReader(csvInput), automi.SkipHeader()).
+		ParMap(parseStep, automi.Workers(4), automi.Ordered()).
+		Filter(func(r Record) bool { return r.Value >= 10 }).
+		RateLimit(100, automi.Burst(10))
 
-		// sort batched items
-		exec.SortSlice[[]string](),
-	)
-
-	// Send result to stdout
-	strm.Into(sinks.Writer[string](os.Stdout)) 
-
-	// open the stream
-	if err := <-strm.Open(context.Background()); err != nil {
-		fmt.Println(err)
-		return
+	// Flush whenever 2 items accumulate or 200ms pass while idle, then consume synchronously.
+	err := automi.Batch(records, automi.MaxSize(2), automi.MaxWait(200*time.Millisecond)).
+		Into(ctx, automi.ToFunc(func(_ context.Context, batch []Record) error {
+			fmt.Printf("flushed batch: %+v\n", batch)
+			return nil
+		}))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "stream error: %v\n", err)
+		os.Exit(1)
 	}
 }
 ```
 
-> See the complete example [here](https://github.com/vladimirvivien/automi-examples/blob/main/hello-automi/rune1/main.go).
+In this example, `FromCSV` streams rows lazily while `ParMap` fans work across four goroutines and reorders outputs within a bounded in-flight window. Bad rows hit `OnError`, which logs the typed `[]string` input and returns `nil` so processing continues without aborting the stream. `Batch` emits a slice as soon as two records collect or `200ms` pass without new input, and `Into` blocks until the entire pipeline drains cleanly.
 
-#### How it works
-1. The first step defines a stream `Source` from a Go slice using function `sources.Slice`. 
+## Reusable Sub-Pipelines and Native Iteration
 
-```go
-slice := sources.Slice([]rune(`B世!ぽ@opqDQRS#$%^&*()ᅖ4x5Њ8yzUd90E12a3ᇳFGHmIザJuKLMᇙNO6PTnVWXѬYZbcef7ghijCklrAstvw`))
-```
-
-2. Next, the code creates a new Automi using the stream source. Each element of the slice source will be emitted individually to the stream. 
+Reusable transformation stages do not require custom interfaces—any function `func(automi.Stream[A]) automi.Stream[B]` plugs straight into `.Through(...)`, and `.All(ctx)` exposes an `iter.Seq2[T, error]` for standard Go `for range` loops.
 
 ```go
-strm := stream.From(slice)
-```
+func parsePositiveInts(s automi.Stream[string]) automi.Stream[int] {
+	return s.TryMap(func(_ context.Context, raw string) (int, error) {
+		return strconv.Atoi(raw)
+	}).Filter(func(n int) bool { return n > 0 })
+}
 
-3. Next, we define `Filter`, `Map`, `Batch`, and `Sort` operations to be applied to each item as it streams.
+nums, err := automi.FromSlice([]string{"1", "-2", "3"}).
+	Through(parsePositiveInts).
+	Collect(ctx)
 
-```go
-	// Define stream operations
-	strm.Run(
-		exec.Filter(func(_ context.Context, item rune) bool {
-			return item >= 65 && item < (65+26) // remove unwanted chars
-		}),
+combined := automi.Merge(
+	automi.FromChan(eventsA),
+	automi.FromChan(eventsB),
+).Buffer(256, automi.DropOldest())
 
-		exec.Map(func(_ context.Context, item rune) string {
-			return string(item) // map rune to string
-		}),
-
-		// batch incoming string items into []string
-		window.Batch[string](),
-
-		// sort batched items
-		exec.SortSlice[[]string](),
-	)
-
-```
-
-4. Next, we define a `Sink` at the end of the stream to collect the result in a Go `io.Writer` which streams the as a string item into standard output:
-
-```go
-strm.Into(sinks.Writer[string](os.Stdout)) 
-```
-
-5. Lastly, the code opens the stream to start it:
-
-```go
-	if err := <-strm.Open(context.Background()); err != nil {
-		fmt.Println(err)
-		return
+for ev, err := range combined.All(ctx) {
+	if err != nil {
+		return err
 	}
-```
-
-
-#### Example: streaming from a CSV file
-Let's explore another example that streams data from a CSV source file. Each CSV row will be 
-* Mapped to a Go struct type
-* Filtered by value
-* Then mapped to a slice of strings which is then collected into another CSV file. 
-
-```go
-type scientist struct {
-	FirstName string
-	LastName  string
-	Title     string
-	BornYear  int
-}
-
-func main() {
-	// Source csv
-	src, _ := os.Open("./data.txt")
-    source := sources.CSV(src)
-
-	// Sink csv
-	snk, _ := os.Create("./result.txt")
-    sink := sinks.CSV(snk)
-
-    // Start new stream from source
-	stream := stream.From(source)
-
-    // setup execution operations
-	stream.Run(
-		// map csv row to struct scientist
-		exec.Map(func(ctx context.Context, cs []string) scientist {
-			yr, _ := strconv.Atoi(cs[3])
-			return scientist{
-				FirstName: cs[1],
-				LastName:  cs[0],
-				Title:     cs[2],
-				BornYear:  yr,
-			}
-		}),
-
-		// apply data filter
-		exec.Filter(func(ctx context.Context, cs scientist) bool {
-			return (cs.BornYear > 1930)
-		}),
-
-		// remap value of type scientst to []string
-		exec.Map(func(ctx context.Context, cs scientist) []string {
-			return []string{cs.FirstName, cs.LastName, cs.Title}
-		}),
-	)
-
-	// stream result into sink
-	stream.Into(sink)
+	if ev.Stop {
+		break // cancels both upstream channel readers and waits for teardown
+	}
 }
 ```
 
-> See the complete example [here](https://github.com/vladimirvivien/automi-examples/tree/main/customtype).
+When the `for range` loop breaks early, `Merge` cancels its internal child context and awaits both channel-reader goroutines before the iterator returns, preventing leaked producers.
 
-#### Example: streaming HTTP requests and responses
-This example showcases the versatility of Automi by streaming and processing data from HTTP requests and responses. 
-The example is an HTTP server program that streams data from the request Body, encodes it using base64, and streams the result into the HTTP response:
+## Combining Streams and Fan-Out to Multiple Sinks
+
+Multi-stream and multi-sink combinators coordinate cancellation across branches automatically.
 
 ```go
-	http.HandleFunc(
-		"/",
-		func(resp http.ResponseWriter, req *http.Request) {
-			resp.Header().Add("Content-Type", "text/html")
-			resp.WriteHeader(http.StatusOK)
+// Pair typed items by position; ends cleanly when either stream closes.
+err := automi.Zip(automi.FromSeq(users), automi.FromChan(scores)).
+	Map(func(p automi.Pair[User, Score]) []string {
+		return []string{p.First.ID, strconv.Itoa(p.Second.Val)}
+	}).
+	Into(ctx, automi.ToCSV(auditFile))
 
-			// setup new stream with HTTP body as source
-			strm := stream.From(sources.Reader(req.Body))
-			strm.Run(
-				exec.Execute(func(_ context.Context, data []byte) string {
-					return base64.StdEncoding.EncodeToString(data)
-				}),
-			)
-
-			// route result into response
-			strm.Into(sinks.Writer[[]byte](resp))
-
-			// run the stream
-			if err := <-strm.Open(req.Context()); err != nil {
-				resp.WriteHeader(http.StatusInternalServerError)
-				slog.Error("Stream failed to open", "error", err)
-			}
-		},
-	)
+// Broadcast a stream concurrently to multiple sinks.
+err = automi.FanOut(ctx, combined,
+	automi.ToFunc(auditHandler),
+	automi.ToChan(metricsCh, automi.CloseOnDone()),
+)
 ```
-> See the complete example [here](https://github.com/vladimirvivien/automi-examples/tree/main/net/http).
 
-## Automi components
-Automi comes with a set of built-in components to get you started with stream processing including the followings.
+`Zip` cancels whichever stream remains active as soon as the shorter stream reaches EOF. `FanOut` delivers every item to all sinks concurrently; if any sink returns an error, sibling sinks and the upstream source cancel immediately.
 
-### Sources
-* `sources.Chan` - source from Go channels
-* `sources.CSV` - source from CSV
-* `io.Reader` - source from io.Reader
-* `io.Scanner` - source from io.Scanner
-* `Slice` - source from Go slices
+## Connecting External Sources and Sinks
 
-### Windowing
-* `window.Batch` - batch all
-* `window.Size` - widow by size
-* `windows.Duration` window by duration
+Any pull-based client (`kafka-go`, NATS JetStream, gRPC `Recv()`, `database/sql` rows) integrates directly through `FromFunc` (returning `io.EOF` when finished and `automi.ErrSkip` to ignore an item) or by implementing the single-method `Source[T]` interface. Any destination with setup, batch commit, or flush semantics implements `Sink[T]` (`Consume(context.Context, iter.Seq2[T, error]) error`) or uses `SinkFunc[T]`.
 
-### Function operators
-* `exec.Execute` - user-defined funcion
-* `exec.Filter` - filter func
-* `exec.Map` - map func
+## API Overview
 
-### Aggregation operators
+All primitives live in the root `github.com/vladimirvivien/automi` package.
 
-#### Group 
-* `exec.GroupByIndex` - goup by slice index
-* `exec.GroupByStructField` - group by struct field name
-* `exec.GroupByMapKey` - group by map key value
+| Category | Primitives |
+|---|---|
+| **Core Types & Sentinels** | `Stream[T]`, `Source[T]`, `Sink[T]`, `SinkFunc[T]`, `Pair[A, B]`, `ErrSkip`, `ErrNilSource`, `ErrNilSink`, `ErrNilFunc`, `ErrNilReader`, `ErrNilWriter`, `ErrCircuitOpen` |
+| **Sources (`From*`)** | `From`, `FromSlice`, `FromChan`, `FromSeq`, `FromSeq2`, `FromFunc`, `FromCSV` (`Comma`, `SkipHeader`), `FromLines`, `FromReader` |
+| **Fused Sync Methods** | `Filter`, `Map`, `TryMap`, `FlatMap`, `Take`, `Drop`, `Tap`, `Through` |
+| **Resilience (`Step[In, Out]`)** | `Do`, `.Retry` (`Jitter`, `MaxDelay`, `Multiplier`, `RetryIf`), `.CircuitBreaker`, `.OnError` |
+| **Concurrent & Flow** | `ParMap` (`Workers`, `Ordered`, `BufferSize`), `Batch` (`MaxSize`, `MaxWait`), `Buffer` / `BufferDrop` (`Block`, `DropOldest`, `DropNewest`), `RateLimit` (`Burst`), `Debounce` |
+| **Combinators** | `Concat`, `Merge`, `Zip`, `FanOut` |
+| **Sinks (`To*`) & Terminals** | `ToSlice`, `ToChan` (`CloseOnDone`), `ToFunc`, `ToWriter`, `ToCSV`, `Discard`, `Into`, `Collect`, `Each`, `All`, `Reduce`, `GroupBy` |
 
-#### Sum
-* `exec.SumByIndex` - sum by slice index
-* `exec.SumByStructField` - sum by struct field name
-* `exec.SumByMapKey` - sum by map key value
-* `exec.Sum` - sum either 1D or 2D slice
-* `exec.SumAll1D` - sum 1D slice
-* `exec.SumAll2D` - sum 2D slice
+*Note: `Batch` and `Zip` are package-level functions alongside `Concat`, `Merge`, and `FanOut` because Go's generic type rules disallow methods on `Stream[T]` whose return type instantiates `Stream` with a composite or generic wrapper of `T` (`Stream[[]T]` or `Stream[Pair[T, U]]`).*
 
-#### Sort
-* `exec.SortSlice` - sort slice
-* `exec.SortSliceByIndex` - sort by slice index
-* `exec.SortByStructField` - sort by struct field name
-* `exec.SortByMapKey` - sort by map key value
-* `exec.SortWithFunc` - sort with user-defined func
+## Earlier Releases
 
-### Sinks
+Prior major architectures remain preserved on dedicated branches:
 
-* `sinks.CSV` - sink into CSV
-* `sinks.Func` - sink into a user-defined func
-* `sinks.Discard` - no op sink
-* `sinks.Slice` - sink into Go slice
-* `sinks.Slog` - sink into Go slog Logger
-* `sinks.Writer` - sink into Go io.Writer
+- [`v0.2.x`](https://github.com/vladimirvivien/automi/tree/v0.2.x) — `v0.2.1` multi-package generic API over `chan any` pipelines
+- [`v0.1.0-automi-reflection`](https://github.com/vladimirvivien/automi/tree/v0.1.0-automi-reflection) — original reflection-based `v0.1.0` implementation
 
-## Previous version
-The previous version (v0.1.0) of Automi, which uses Go reflection, has been moved
-to branch `v0.1.0-automi-reflection` and will not be maintained.
+## License
 
-## Licence
 MIT

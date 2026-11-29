@@ -1,0 +1,100 @@
+package automi_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/vladimirvivien/automi"
+)
+
+func makeBenchData(n int) []int {
+	data := make([]int, n)
+	for i := range data {
+		data[i] = i
+	}
+	return data
+}
+
+func BenchmarkSyncFusedChain(b *testing.B) {
+	data := makeBenchData(10000)
+	ctx := b.Context()
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for b.Loop() {
+		err := automi.FromSlice(data).
+			Filter(func(n int) bool { return n%2 == 0 }).
+			Map(func(n int) int { return n * 3 }).
+			Into(ctx, automi.Discard[int]())
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkParMapUnordered(b *testing.B) {
+	data := makeBenchData(1000)
+	ctx := b.Context()
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for b.Loop() {
+		err := automi.FromSlice(data).
+			ParMap(func(_ context.Context, n int) (int, error) {
+				return n * 3, nil
+			}, automi.Workers(4)).
+			Into(ctx, automi.Discard[int]())
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkParMapOrdered(b *testing.B) {
+	data := makeBenchData(1000)
+	ctx := b.Context()
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for b.Loop() {
+		err := automi.FromSlice(data).
+			ParMap(func(_ context.Context, n int) (int, error) {
+				return n * 3, nil
+			}, automi.Workers(4), automi.Ordered()).
+			Into(ctx, automi.Discard[int]())
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkBatchSizeOnly(b *testing.B) {
+	data := makeBenchData(10000)
+	ctx := b.Context()
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for b.Loop() {
+		err := automi.Batch(automi.FromSlice(data), automi.MaxSize(64)).
+			Into(ctx, automi.Discard[[]int]())
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkBatchTimed(b *testing.B) {
+	data := makeBenchData(10000)
+	ctx := b.Context()
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for b.Loop() {
+		err := automi.Batch(automi.FromSlice(data), automi.MaxSize(64), automi.MaxWait(time.Second)).
+			Into(ctx, automi.Discard[[]int]())
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
