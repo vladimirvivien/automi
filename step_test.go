@@ -202,11 +202,9 @@ func TestStepCircuitBreaker(t *testing.T) {
 
 			var probeErr, secondErr error
 			var wg sync.WaitGroup
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				_, probeErr = step(t.Context(), 1)
-			}()
+			})
 
 			<-probeEntered
 			_, secondErr = step(t.Context(), 1)

@@ -17,9 +17,7 @@ type streamMsg[T any] struct {
 func pumpStream[T any](ctx context.Context, s Stream[T], bufSize int) (<-chan streamMsg[T], *sync.WaitGroup) {
 	in := make(chan streamMsg[T], bufSize)
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		defer close(in)
 		for v, err := range s.iter(ctx) {
 			msg := streamMsg[T]{val: v, err: err, hasErr: err != nil}
@@ -32,8 +30,18 @@ func pumpStream[T any](ctx context.Context, s Stream[T], bufSize int) (<-chan st
 				return
 			}
 		}
-	}()
+	})
 	return in, &wg
+}
+
+func resetTimer(t **time.Timer, d time.Duration) <-chan time.Time {
+	if *t == nil {
+		*t = time.NewTimer(d)
+	} else {
+		(*t).Stop()
+		(*t).Reset(d)
+	}
+	return (*t).C
 }
 
 var errInvalidRate = errors.New("automi: rate limit must be positive")
@@ -161,9 +169,7 @@ func (s Stream[T]) bufferDropping(size int, mode overflowMode, onDrop func(T)) S
 				wg.Wait()
 			}()
 
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				var finalErr error
 				defer func() {
 					mu.Lock()
@@ -207,7 +213,7 @@ func (s Stream[T]) bufferDropping(size int, mode overflowMode, onDrop func(T)) S
 					}
 					signal()
 				}
-			}()
+			})
 
 			for {
 				mu.Lock()
@@ -285,6 +291,12 @@ func (s Stream[T]) RateLimit(perSec float64, opts ...RateOption) Stream[T] {
 			capacity := float64(cfg.burst)
 			tokens := capacity
 			last := time.Now()
+			var timer *time.Timer
+			defer func() {
+				if timer != nil {
+					timer.Stop()
+				}
+			}()
 
 			for v, err := range s.iter(ctx) {
 				if err != nil {
@@ -306,13 +318,11 @@ func (s Stream[T]) RateLimit(perSec float64, opts ...RateOption) Stream[T] {
 					if wait <= 0 {
 						wait = time.Nanosecond
 					}
-					timer := time.NewTimer(wait)
 					select {
-					case <-timer.C:
+					case <-resetTimer(&timer, wait):
 						tokens = 0
 						last = time.Now()
 					case <-ctx.Done():
-						timer.Stop()
 						var zero T
 						yield(zero, ctx.Err())
 						return
@@ -353,7 +363,6 @@ func (s Stream[T]) Debounce(d time.Duration) Stream[T] {
 			stopTimer := func() {
 				if timer != nil {
 					timer.Stop()
-					timer = nil
 					timerCh = nil
 				}
 			}
@@ -394,11 +403,8 @@ func (s Stream[T]) Debounce(d time.Duration) Stream[T] {
 					}
 					pending = msg.val
 					hasPending = true
-					stopTimer()
-					timer = time.NewTimer(d)
-					timerCh = timer.C
+					timerCh = resetTimer(&timer, d)
 				case <-timerCh:
-					timer = nil
 					timerCh = nil
 					if !flushPending() {
 						return

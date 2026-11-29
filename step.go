@@ -38,12 +38,7 @@ type RetryOption func(*retryConfig)
 // Jitter applies symmetric random jitter in [0, 1] around each backoff delay.
 func Jitter(fraction float64) RetryOption {
 	return func(c *retryConfig) {
-		if fraction < 0 {
-			fraction = 0
-		} else if fraction > 1 {
-			fraction = 1
-		}
-		c.jitter = fraction
+		c.jitter = min(max(fraction, 0), 1)
 	}
 }
 
@@ -95,10 +90,7 @@ func jitterDelay(base time.Duration, fraction float64, maxDelay time.Duration) t
 	}
 	if fraction > 0 {
 		scale := 1 + fraction*(2*rand.Float64()-1)
-		d = time.Duration(float64(d) * scale)
-		if d < 0 {
-			d = 0
-		}
+		d = max(time.Duration(float64(d)*scale), 0)
 		if maxDelay > 0 && d > maxDelay {
 			d = maxDelay
 		}
@@ -128,6 +120,12 @@ func (st Step[In, Out]) Retry(attempts int, initialBackoff time.Duration, opts .
 		}
 		delay := initialBackoff
 		var lastErr error
+		var timer *time.Timer
+		defer func() {
+			if timer != nil {
+				timer.Stop()
+			}
+		}()
 
 		for attempt := 1; attempt <= attempts; attempt++ {
 			if cerr := ctx.Err(); cerr != nil {
@@ -148,11 +146,9 @@ func (st Step[In, Out]) Retry(attempts int, initialBackoff time.Duration, opts .
 
 			wait := jitterDelay(delay, cfg.jitter, cfg.maxDelay)
 			if wait > 0 {
-				timer := time.NewTimer(wait)
 				select {
-				case <-timer.C:
+				case <-resetTimer(&timer, wait):
 				case <-ctx.Done():
-					timer.Stop()
 					var zero Out
 					return zero, ctx.Err()
 				}

@@ -77,12 +77,10 @@ func Merge[T any](streams ...Stream[T]) Stream[T] {
 				}(st)
 			}
 
-			closerWG.Add(1)
-			go func() {
-				defer closerWG.Done()
+			closerWG.Go(func() {
 				producersWG.Wait()
 				close(out)
-			}()
+			})
 
 			for msg := range out {
 				if msg.hasErr {

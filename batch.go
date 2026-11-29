@@ -62,7 +62,7 @@ func batchBySize[T any](s Stream[T], maxSize int) Stream[[]T] {
 					return
 				}
 				if buf == nil {
-					buf = make([]T, 0, min(maxSize, 64))
+					buf = make([]T, 0, min(maxSize, 256))
 				}
 				buf = append(buf, v)
 				if len(buf) >= maxSize {
@@ -84,7 +84,7 @@ func batchBySizeOrWait[T any](s Stream[T], maxSize int, maxWait time.Duration) S
 	return Stream[[]T]{seq: func(ctx context.Context) iter.Seq2[[]T, error] {
 		return func(yield func([]T, error) bool) {
 			innerCtx, cancel := context.WithCancel(ctx)
-			in, wg := pumpStream(innerCtx, s, 0)
+			in, wg := pumpStream(innerCtx, s, min(maxSize, 64))
 
 			defer func() {
 				cancel()
@@ -98,7 +98,6 @@ func batchBySizeOrWait[T any](s Stream[T], maxSize int, maxWait time.Duration) S
 			stopTimer := func() {
 				if timer != nil {
 					timer.Stop()
-					timer = nil
 					timerCh = nil
 				}
 			}
@@ -134,9 +133,8 @@ func batchBySizeOrWait[T any](s Stream[T], maxSize int, maxWait time.Duration) S
 						return
 					}
 					if len(buf) == 0 {
-						buf = make([]T, 0, min(maxSize, 64))
-						timer = time.NewTimer(maxWait)
-						timerCh = timer.C
+						buf = make([]T, 0, min(maxSize, 256))
+						timerCh = resetTimer(&timer, maxWait)
 					}
 					buf = append(buf, msg.val)
 					if len(buf) >= maxSize {
@@ -145,7 +143,6 @@ func batchBySizeOrWait[T any](s Stream[T], maxSize int, maxWait time.Duration) S
 						}
 					}
 				case <-timerCh:
-					timer = nil
 					timerCh = nil
 					if !flush() {
 						return

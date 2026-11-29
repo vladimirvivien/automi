@@ -198,7 +198,16 @@ func ToWriter[T ~[]byte | ~string](w io.Writer) Sink[T] {
 			if err != nil {
 				return err
 			}
-			if _, werr := w.Write([]byte(v)); werr != nil {
+			var werr error
+			switch x := any(v).(type) {
+			case string:
+				_, werr = io.WriteString(w, x)
+			case []byte:
+				_, werr = w.Write(x)
+			default:
+				_, werr = w.Write([]byte(v))
+			}
+			if werr != nil {
 				return werr
 			}
 		}

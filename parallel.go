@@ -99,9 +99,7 @@ func parMapUnordered[T, U any](s Stream[T], fn func(context.Context, T) (U, erro
 				closerWG.Wait()
 			}()
 
-			feederWG.Add(1)
-			go func() {
-				defer feederWG.Done()
+			feederWG.Go(func() {
 				defer close(jobs)
 				for item, err := range s.iter(innerCtx) {
 					if err != nil {
@@ -117,7 +115,7 @@ func parMapUnordered[T, U any](s Stream[T], fn func(context.Context, T) (U, erro
 						return
 					}
 				}
-			}()
+			})
 
 			workerWG.Add(cfg.workers)
 			for range cfg.workers {
@@ -148,13 +146,11 @@ func parMapUnordered[T, U any](s Stream[T], fn func(context.Context, T) (U, erro
 				}()
 			}
 
-			closerWG.Add(1)
-			go func() {
-				defer closerWG.Done()
+			closerWG.Go(func() {
 				feederWG.Wait()
 				workerWG.Wait()
 				close(results)
-			}()
+			})
 
 			for res := range results {
 				if res.err != nil {
@@ -209,9 +205,7 @@ func parMapOrdered[T, U any](s Stream[T], fn func(context.Context, T) (U, error)
 				closerWG.Wait()
 			}()
 
-			feederWG.Add(1)
-			go func() {
-				defer feederWG.Done()
+			feederWG.Go(func() {
 				defer close(jobs)
 				var seqNo uint64
 				for item, err := range s.iter(innerCtx) {
@@ -234,7 +228,7 @@ func parMapOrdered[T, U any](s Stream[T], fn func(context.Context, T) (U, error)
 						return
 					}
 				}
-			}()
+			})
 
 			workerWG.Add(cfg.workers)
 			for range cfg.workers {
@@ -269,13 +263,11 @@ func parMapOrdered[T, U any](s Stream[T], fn func(context.Context, T) (U, error)
 				}()
 			}
 
-			closerWG.Add(1)
-			go func() {
-				defer closerWG.Done()
+			closerWG.Go(func() {
 				feederWG.Wait()
 				workerWG.Wait()
 				close(results)
-			}()
+			})
 
 			pending := make(map[uint64]orderedResult[U])
 			var nextSeq uint64
