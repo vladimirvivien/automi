@@ -1,9 +1,5 @@
-
 name: Go
 on: [push, pull_request]
-env:
-  SRC_PATHS: ./api ./funcs ./reflection ./sinks ./sources ./operators ./stream ./testutil
-  SRC_PATHS_PATTERN: ./api/... ./funcs ./reflection ./sinks/ ./sources/ ./operators/... ./stream ./testutil
 
 jobs:
   build:
@@ -16,12 +12,10 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '>=1.23.0'
-        id: go
+          go-version-file: go.mod
 
       - name: Tidy up
-        run: |
-          go mod tidy
+        run: go mod tidy
 
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v7
@@ -31,9 +25,8 @@ jobs:
 
       - name: Code sanity
         run: |
-          go vet $SRC_PATHS_PATTERN
-          if [ "$(gofmt -s -l . | wc -l)" -gt 0 ]; then exit 1; fi
+          go vet ./...
+          if [ -n "$(gofmt -s -l .)" ]; then exit 1; fi
 
       - name: Run tests
-        run: |
-          go test -v -race ./...
+        run: go test -v -race ./...

@@ -1,5 +1,3 @@
 module github.com/vladimirvivien/automi
 
-go 1.23.5
-
-require github.com/vladimirvivien/gexe v0.4.1
+go 1.27
