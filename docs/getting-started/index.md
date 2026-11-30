@@ -29,3 +29,4 @@ See [Custom Sources & Sinks](../components/extensions.md) for adapter patterns.
 - Build a working pipeline in the [Quickstart](quickstart.md).
 - Understand lazy fusion and goroutine bounds in the [Execution Model](execution-model.md).
 - Browse every stage in the [Components Index](../components/index.md).
+- Study end-to-end programs in the [Examples Gallery](../examples/index.md).

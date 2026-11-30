@@ -2,6 +2,8 @@
 
 Terminal methods drive execution on a lazy `Stream[T]`. Every terminal takes a `context.Context` (`nil` defaults to `context.Background()`) and blocks until completion, error, or cancellation, except `All`, which exposes `iter.Seq2[T, error]` directly.
 
+See [Alerts, FanOut & ParEach](../examples/webhook-fanout.md) and [Stream Reconciliation](../examples/reconciliation.md) for complete programs combining multiple sinks and terminal aggregations.
+
 ## Built-In Sinks (`Sink[T]`)
 
 Use built-in sink constructors with `Into` or `FanOut`.
@@ -11,8 +13,8 @@ Use built-in sink constructors with `Into` or `FanOut`.
 `ToSlice[T any](dst *[]T) Sink[T]` appends received items into `*dst`. Passing a `nil` pointer returns `ErrNilSink`.
 
 ```go
-var results []int
-err := automi.FromSlice([]int{1, 2, 3}).Into(ctx, automi.ToSlice(&results))
+var results []AuditRow
+err := stream.Into(ctx, automi.ToSlice(&results))
 ```
 
 ### `ToChan`
@@ -24,7 +26,7 @@ err := automi.FromSlice([]int{1, 2, 3}).Into(ctx, automi.ToSlice(&results))
 | `CloseOnDone()` | Closes `ch` via `defer` when consumption completes or exits on error. |
 
 ```go
-err := stream.Into(ctx, automi.ToChan(outCh, automi.CloseOnDone()))
+err := alerts.Into(ctx, automi.ToChan(alertCh, automi.CloseOnDone()))
 ```
 
 ### `ToFunc`
@@ -42,7 +44,7 @@ err := batches.Into(ctx, automi.ToFunc(func(ctx context.Context, b []Record) err
 `ToWriter[T ~[]byte | ~string](w io.Writer) Sink[T]` writes `string` or `[]byte` stream elements directly to `w` (using zero-copy `io.WriteString` for strings). Passing `nil` returns `ErrNilWriter`.
 
 ```go
-err := logLines.Into(ctx, automi.ToWriter[string](os.Stdout))
+err := formattedLines.Into(ctx, automi.ToWriter[string](os.Stdout))
 ```
 
 ### `ToCSV`
@@ -50,7 +52,7 @@ err := logLines.Into(ctx, automi.ToWriter[string](os.Stdout))
 `ToCSV(w io.Writer, opts ...CSVOption) Sink[[]string]` writes `[]string` rows as CSV to `w` and flushes on completion or error. Supports `Comma(r rune)` (defaults to `,`). Passing `nil` returns `ErrNilWriter`.
 
 ```go
-err := tableRows.Into(ctx, automi.ToCSV(file, automi.Comma('\t')))
+err := orderRows.Into(ctx, automi.ToCSV(file, automi.Comma('\t')))
 ```
 
 ### `Discard`
@@ -76,7 +78,7 @@ err := stream.Tap(recordMetric).Into(ctx, automi.Discard[Event]())
 ```go
 items, err := automi.FromSlice([]int{1, 2, 3}).
 	Map(func(n int) int { return n * 2 }).
-	Collect(ctx)
+	Collect(ctx) // [2, 4, 6]
 ```
 
 ### `Each` and `ParEach`
@@ -89,8 +91,9 @@ items, err := automi.FromSlice([]int{1, 2, 3}).
 `(s Stream[T]) Reduce[U any](ctx context.Context, init U, fn func(U, T) U) (U, error)` folds all items into a single accumulated value starting from `init`. Passing `nil` returns `ErrNilFunc`.
 
 ```go
-total, err := automi.FromSlice([]int{2, 4, 6}).
-	Reduce(ctx, 0, func(acc, v int) int { return acc + v })
+totalCents, err := automi.FromSlice(invoices).
+	FlatMap(func(inv Invoice) iter.Seq[int] { return slices.Values(inv.Lines) }).
+	Reduce(ctx, 0, func(acc, cents int) int { return acc + cents })
 ```
 
 ### `GroupBy`
@@ -98,7 +101,7 @@ total, err := automi.FromSlice([]int{2, 4, 6}).
 `(s Stream[T]) GroupBy[K comparable](ctx context.Context, keyFn func(T) K) (map[K][]T, error)` partitions items into a map keyed by `keyFn(v)`. Passing `nil` returns `ErrNilFunc`.
 
 ```go
-byRegion, err := orders.GroupBy(ctx, func(o Order) string { return o.Region })
+byRegion, err := discrepancies.GroupBy(ctx, func(d Discrepancy) string { return d.Region })
 ```
 
 ### `All`

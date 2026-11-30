@@ -2,11 +2,13 @@
 
 `Step[In, Out]` wraps fallible per-item work with retry backoff, circuit breaking, dead-letter handling, and sequential step composition, independent of whether the pipeline runs serially (`TryMap`) or concurrently (`ParMap`).
 
+![Three linked processing steps showing retry loop backoff, a circuit breaker shield gate, and a dead-letter side chute for failed items](../assets/images/concept-steps-resilience.png)
+
 ```go
 type Step[In, Out any] func(context.Context, In) (Out, error)
 ```
 
-Because `Step[In, Out]` has the exact function signature expected by `TryMap` and `ParMap`, any composed step plugs directly into both stages.
+Because `Step[In, Out]` has the exact function signature expected by `TryMap` and `ParMap`, any composed step plugs directly into both stages. See the complete runnable [API Enrichment & DLQ Example](../examples/api-enrichment.md) for these primitives working together.
 
 ## Wrapping and Composing Steps
 

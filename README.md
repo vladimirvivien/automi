@@ -5,14 +5,18 @@
 <h4 align="center">Lightweight, errgroup-style streaming toolkit for Go 1.27</h4>
 <br/>
 
-[![Documentation](https://img.shields.io/badge/docs-mkdocs%20site-D9485C)](https://vladimirvivien.github.io/automi/)
+[![Documentation](https://img.shields.io/badge/docs-mkdocs%20site-0D9F6E)](https://vladimirvivien.github.io/automi/)
 [![Go Reference](https://pkg.go.dev/badge/github.com/vladimirvivien/automi.svg)](https://pkg.go.dev/github.com/vladimirvivien/automi)
 [![Workflow](https://github.com/vladimirvivien/automi/actions/workflows/build-test.yaml/badge.svg)](https://github.com/vladimirvivien/automi/actions)
 [![Go Report Card](https://goreportcard.com/badge/github.com/vladimirvivien/automi)](https://goreportcard.com/report/github.com/vladimirvivien/automi)
 
 Automi is a single-package, zero-dependency Go streaming toolkit built on Go 1.27 generic methods and `iter.Seq2[T, error]`. You get bounded worker pools, size-or-time batching, overflow-aware buffering, composable step resilience, and leak-free stream combinators that connect any source to any sink.
 
-Read the full guides and component reference on the [Automi documentation site](https://vladimirvivien.github.io/automi/).
+Read the full guides, component reference, and complete runnable programs on the [Automi documentation site](https://vladimirvivien.github.io/automi/):
+
+- [Getting Started & Execution Model](https://vladimirvivien.github.io/automi/getting-started/)
+- [Components Guide](https://vladimirvivien.github.io/automi/components/)
+- [Real-World Examples](https://vladimirvivien.github.io/automi/examples/) (`API Enrichment & DLQ`, `Multi-Region Log Pipeline`, `Alerts & FanOut`, `Stream Reconciliation`)
 
 ## Why Automi
 

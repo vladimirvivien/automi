@@ -2,6 +2,10 @@
 
 Automi executes concurrent transformations and side effects with bounded worker pools, child-context sibling cancellation, and recovered worker panics.
 
+![One incoming stream fanning across four parallel worker lanes before converging into a timed batch collector](../assets/images/concept-concurrency-batch.png)
+
+See [API Enrichment & DLQ](../examples/api-enrichment.md) for ordered `ParMap` usage and [Alerts, FanOut & ParEach](../examples/webhook-fanout.md) for concurrent terminal dispatch with `ParEach`.
+
 ## `ParMap` — Concurrent Per-Item Transform
 
 `(s Stream[T]) ParMap[U any](fn func(context.Context, T) (U, error), opts ...ParOption) Stream[U]` fans items across a fixed pool of worker goroutines. Any `Step[T, U]` can be passed directly as `fn`. Passing `nil` yields `ErrNilFunc`.

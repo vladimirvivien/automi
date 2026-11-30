@@ -1,6 +1,6 @@
 # Synchronous Transforms
 
-Synchronous transform methods execute inline inside the consumer's `iter.Seq2` loop with zero extra goroutines and zero per-item channel allocations.
+Synchronous transform methods execute inline inside the consumer's `iter.Seq2` loop with zero extra goroutines and zero per-item channel allocations. See the runnable [Stream Reconciliation Example](../examples/reconciliation.md) for `FlatMap` and `TryMap` in an end-to-end pipeline.
 
 ## Same-Type Stages
 
@@ -9,8 +9,8 @@ Synchronous transform methods execute inline inside the consumer's `iter.Seq2` l
 `(s Stream[T]) Filter(pred func(T) bool) Stream[T]` emits only items for which `pred(v)` returns `true`. Passing `nil` yields `ErrNilFunc`.
 
 ```go
-positive := automi.FromSlice([]int{-2, 0, 3, 7}).
-	Filter(func(n int) bool { return n > 0 })
+billable := automi.FromSlice(orders).
+	Filter(func(o Order) bool { return !o.Canceled && o.TotalCents > 0 })
 ```
 
 ### `Take`
@@ -18,7 +18,7 @@ positive := automi.FromSlice([]int{-2, 0, 3, 7}).
 `(s Stream[T]) Take(n int) Stream[T]` emits at most the first `n` items and stops pulling upstream as soon as `n` items are delivered. If `n <= 0`, upstream is never iterated.
 
 ```go
-firstFive := automi.FromChan(infiniteCh).Take(5)
+sample := automi.FromLines(accessLog).Take(100)
 ```
 
 ### `Drop`
@@ -26,7 +26,7 @@ firstFive := automi.FromChan(infiniteCh).Take(5)
 `(s Stream[T]) Drop(n int) Stream[T]` skips the first `n` items before emitting remaining elements. If `n <= 0`, `Drop` returns `s` unchanged.
 
 ```go
-tail := automi.FromSlice([]string{"hdr", "a", "b"}).Drop(1)
+tailLogs := automi.FromLines(auditStream).Drop(10)
 ```
 
 ### `Tap`
@@ -34,8 +34,8 @@ tail := automi.FromSlice([]string{"hdr", "a", "b"}).Drop(1)
 `(s Stream[T]) Tap(fn func(T)) Stream[T]` runs `fn(v)` as an inline side effect and forwards the unmodified value downstream. Use `Tap` for metrics, counters, or structured debug logs without breaking method chaining. Passing `nil` yields `ErrNilFunc`.
 
 ```go
-observed := stream.Tap(func(ev Event) {
-	seenCounter.Add(1)
+observed := stream.Tap(func(ev OrderEvent) {
+	processedCounter.Add(1)
 })
 ```
 
@@ -48,8 +48,10 @@ Go 1.27 generic methods on `Stream[T]` allow transformations to change element t
 `(s Stream[T]) Map[U any](fn func(T) U) Stream[U]` transforms each element with an infallible pure function. Passing `nil` yields `ErrNilFunc`.
 
 ```go
-lengths := automi.FromSlice([]string{"go", "automi"}).
-	Map(func(s string) int { return len(s) })
+csvRows := automi.FromSlice(orders).
+	Map(func(o Order) []string {
+		return []string{o.ID, o.Region, strconv.Itoa(o.TotalCents)}
+	})
 ```
 
 ### `TryMap`
@@ -63,13 +65,13 @@ lengths := automi.FromSlice([]string{"go", "automi"}).
 Any `Step[T, U]` matches `fn`'s signature and passes directly to `TryMap`. Passing `nil` yields `ErrNilFunc`.
 
 ```go
-parsed := automi.FromSlice([]string{"10", "bad", "20"}).
-	TryMap(func(_ context.Context, raw string) (int, error) {
-		n, err := strconv.Atoi(raw)
-		if err != nil {
-			return 0, automi.ErrSkip
+parsed := automi.FromLines(rawMetrics).
+	TryMap(func(_ context.Context, line string) (Metric, error) {
+		m, err := parseMetricLine(line)
+		if errors.Is(err, errMalformed) {
+			return Metric{}, automi.ErrSkip
 		}
-		return n, nil
+		return m, err
 	})
 ```
 
@@ -80,9 +82,9 @@ parsed := automi.FromSlice([]string{"10", "bad", "20"}).
 `FlatMap` checks `ctx.Err()` on every yielded inner item and stops immediately if `ctx` cancels or a downstream stage (such as `Take`) exits early. Passing `nil` yields `ErrNilFunc`.
 
 ```go
-words := automi.FromSlice([]string{"hello world", "", "go 1.27"}).
-	FlatMap(func(line string) iter.Seq[string] {
-		return strings.FieldsSeq(line)
+lineItems := automi.FromSlice(invoices).
+	FlatMap(func(inv Invoice) iter.Seq[LineItem] {
+		return slices.Values(inv.Items)
 	})
 ```
 
@@ -91,15 +93,14 @@ words := automi.FromSlice([]string{"hello world", "", "go 1.27"}).
 `(s Stream[T]) Through[U any](stage func(Stream[T]) Stream[U]) Stream[U]` applies a reusable sub-pipeline function inside a fluent chain. It also integrates package-level functions like `Batch` inline. Passing `nil` yields `ErrNilFunc`.
 
 ```go
-func normalizeInts(s automi.Stream[string]) automi.Stream[int] {
+func parseActiveSKUs(s automi.Stream[string]) automi.Stream[SKU] {
 	return s.
-		TryMap(func(_ context.Context, raw string) (int, error) {
-			return strconv.Atoi(strings.TrimSpace(raw))
-		}).
-		Filter(func(n int) bool { return n > 0 })
+		Map(strings.TrimSpace).
+		Filter(func(code string) bool { return code != "" && !strings.HasPrefix(code, "#") }).
+		TryMap(lookupSKU)
 }
 
-res, err := automi.FromSlice([]string{" 4 ", "-1", " 9 "}).
-	Through(normalizeInts).
+skus, err := automi.FromLines(manifestFile).
+	Through(parseActiveSKUs).
 	Collect(ctx)
 ```

@@ -2,7 +2,7 @@
 
 Automi separates pipeline construction from pipeline execution. Building a `Stream[T]` allocates only closures; goroutines and channels start only when a terminal consumes an asynchronous stage.
 
-![Automi stream model](../automi-stream.png)
+![Source dispensing tokens along a stream ribbon through a transform ring and filter sieve into a sink bowl](../assets/images/concept-stream-flow.png)
 
 ## Pull-Based Lazy Blueprints
 

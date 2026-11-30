@@ -1,6 +1,8 @@
 # Batching & Flow Control
 
-Automi includes four flow-shaping stages to group items, absorb bursts, cap throughput, and suppress noisy updates.
+Automi includes four flow-shaping stages to group items, absorb bursts, cap throughput, and suppress noisy updates. See the runnable [Multi-Region Log Pipeline Example](../examples/log-aggregation.md) for `BufferDrop`, `RateLimit`, and `Batch` together.
+
+![Worker pool lanes converging into a timed batch collector tray releasing grouped output packets](../assets/images/concept-concurrency-batch.png)
 
 ## `Batch` — Size or Idle-Wait Grouping
 
@@ -12,11 +14,12 @@ Automi includes four flow-shaping stages to group items, absorb bursts, cap thro
 | `MaxWait(d time.Duration)` | disabled (`0`) | Sets max wait after the first buffered item before flushing a partial batch (values `<= 0` ignored). |
 
 ```go
-batched := automi.Batch(events,
+err := automi.Batch(telemetryEvents,
 	automi.MaxSize(64),
 	automi.MaxWait(200*time.Millisecond),
-)
-err := batched.Into(ctx, automi.ToFunc(bulkInsert))
+).Into(ctx, automi.ToFunc(func(ctx context.Context, batch []Metric) error {
+	return tsdb.WritePoints(ctx, batch)
+}))
 ```
 
 ### Size-Only vs. Timed Flushing
@@ -41,7 +44,7 @@ err := batched.Into(ctx, automi.ToFunc(bulkInsert))
 ```go
 buffered := automi.FromChan(metricsCh).
 	BufferDrop(256, func(ev Metric) {
-		droppedCounter.Add(1)
+		droppedMetricsTotal.Add(1)
 	}, automi.DropOldest())
 ```
 
@@ -58,7 +61,10 @@ Dropping modes use a ring buffer and zero out consumed slots so evicted or deliv
 - `RateLimit` executes inline with no background goroutine, reuses one wait timer, and aborts immediately when `ctx` cancels.
 
 ```go
-paced := requests.RateLimit(50, automi.Burst(10))
+// Sustain 50 webhooks/sec while absorbing initial bursts up to 10 requests.
+err := automi.FromSlice(alerts).
+	RateLimit(50, automi.Burst(10)).
+	Each(ctx, deliverWebhook)
 ```
 
 ---
@@ -72,5 +78,7 @@ paced := requests.RateLimit(50, automi.Burst(10))
 - Any final pending item flushes when upstream finishes cleanly or before emitting a trailing upstream error.
 
 ```go
-settled := fileWatchEvents.Debounce(150 * time.Millisecond)
+// Emit reload trigger only after 150ms without another filesystem change event.
+reloads := automi.FromChan(fsWatchCh).
+	Debounce(150 * time.Millisecond)
 ```

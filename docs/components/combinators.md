@@ -2,6 +2,10 @@
 
 Combinators join multiple streams into one (`Concat`, `Merge`, `Zip`) or broadcast one stream into multiple destinations (`FanOut`). All four are package-level generic functions in `automi`.
 
+![Three vignettes illustrating Merge combining two streams into one, Zip pairing two streams like zipper teeth, and FanOut splitting one stream into three sinks](../assets/images/concept-combinators.png)
+
+See runnable combinator pipelines in [Multi-Region Log Pipeline](../examples/log-aggregation.md) (`Merge`), [Alerts, FanOut & ParEach](../examples/webhook-fanout.md) (`FanOut`), and [Stream Reconciliation](../examples/reconciliation.md) (`Zip`).
+
 ## `Concat` — Sequential Concatenation
 
 `Concat[T any](streams ...Stream[T]) Stream[T]` emits every item from the first stream before starting the next, in argument order.
