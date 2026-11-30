@@ -5,3 +5,5 @@ ex0
 result.txt
 vendor
 .idea
+site/
+.cache/

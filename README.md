@@ -5,24 +5,27 @@
 <h4 align="center">Lightweight, errgroup-style streaming toolkit for Go 1.27</h4>
 <br/>
 
+[![Documentation](https://img.shields.io/badge/docs-mkdocs%20site-D9485C)](https://vladimirvivien.github.io/automi/)
 [![Go Reference](https://pkg.go.dev/badge/github.com/vladimirvivien/automi.svg)](https://pkg.go.dev/github.com/vladimirvivien/automi)
 [![Workflow](https://github.com/vladimirvivien/automi/actions/workflows/build-test.yaml/badge.svg)](https://github.com/vladimirvivien/automi/actions)
 [![Go Report Card](https://goreportcard.com/badge/github.com/vladimirvivien/automi)](https://goreportcard.com/report/github.com/vladimirvivien/automi)
 
-Automi is a single-package, zero-dependency Go streaming toolkit built on **Go 1.27 generic methods** and **`iter.Seq2[T, error]`**. Rather than acting as a heavyweight processing framework, Automi gives you structured-concurrency primitives—bounded worker pools, size-or-time batching, overflow-aware buffering, typed error recovery, and leak-free stream combining—that drop directly into ordinary Go code and connect any streamable source to any sink.
+Automi is a single-package, zero-dependency Go streaming toolkit built on Go 1.27 generic methods and `iter.Seq2[T, error]`. You get bounded worker pools, size-or-time batching, overflow-aware buffering, composable step resilience, and leak-free stream combinators that connect any source to any sink.
+
+Read the full guides and component reference on the [Automi documentation site](https://vladimirvivien.github.io/automi/).
 
 ## Why Automi
 
-Hand-rolling concurrent data pipelines in Go mixes tricky invariants into business logic: bounded in-flight ordering, idle-timer batch flushing, worker panic recovery, and clean goroutine teardown on early exit. Automi packages those mechanics behind a compile-time type-safe `Stream[T]` value with zero third-party dependencies, so every pipeline compiles cleanly without runtime type assertions or reflection.
+Writing concurrent pipelines in Go mixes tricky concurrency invariants directly into business logic. Automi packages bounded in-flight ordering, idle-timer batch flushing, panic recovery, and clean goroutine teardown behind a compile-time type-safe `Stream[T]` builder.
 
-- **Compile-time type safety end-to-end:** `Stream[T]` methods verify input and output types across every stage at compile time.
-- **Lazy iterator fusion for synchronous steps:** `Filter`, `Map`, `TryMap`, `FlatMap`, `Take`, `Drop`, `Tap`, and `Through` compose directly over `iter.Seq2[T, error]` without spawning goroutines or allocating channels.
-- **Structured concurrency at async boundaries:** `ParMap`, `ParEach`, timed `Batch`, `Buffer`, `Debounce`, `Merge`, `Zip`, and `FanOut` manage bounded channels under a child `context.Context` and wait for every goroutine to exit before returning—including when you `break` out of a `for range` loop early (`ParMap` with `Workers(1)` and no `BufferSize` runs inline without spawning goroutines).
-- **Thin source and sink seams:** `Source[T]`, `Sink[T]`, `SinkFunc[T]`, and `FromFunc` connect local slices, channels, iterators, and files—or external brokers, RPC streams, and database drivers—without adding external dependencies to `automi`.
+- **Compile-time type safety:** `Stream[T]` methods verify input and output types across every stage at compile time without reflection.
+- **Lazy iterator fusion:** `Filter`, `Map`, `TryMap`, `FlatMap`, `Take`, `Drop`, `Tap`, and `Through` compose directly over `iter.Seq2[T, error]` without spawning goroutines or allocating channels.
+- **Structured concurrency:** `ParMap`, `ParEach`, timed `Batch`, `Buffer`, `Debounce`, `Merge`, `Zip`, and `FanOut` manage bounded channels under a child `context.Context` and wait for every goroutine to exit before returning (`ParMap` with `Workers(1)` and no `BufferSize` runs inline without spawning goroutines).
+- **Thin source and sink seams:** `Source[T]`, `Sink[T]`, `SinkFunc[T]`, and `FromFunc` adapt local slices, channels, iterators, and files—plus external brokers, RPC streams, and database cursors—without adding third-party dependencies to `automi`.
 
 ## Installation
 
-Automi requires **Go 1.27** or later for concrete generic methods on `Stream[T]`. Install the root package with:
+Automi requires Go 1.27 or later for generic methods on `Stream[T]` and `Step[In, Out]`.
 
 ```sh
 go get github.com/vladimirvivien/automi
@@ -30,7 +33,7 @@ go get github.com/vladimirvivien/automi
 
 ## Quick Start
 
-A pipeline begins at a source constructor (`From*`), chains transformations directly on `Stream[T]`, and runs only when attached to a terminal (`Into`, `Collect`, `Each`, `Reduce`, `GroupBy`, or `All`).
+A pipeline starts at a `From*` constructor, chains transformations on `Stream[T]`, and executes only when a terminal method runs (`Into`, `Collect`, `Each`, `ParEach`, `Reduce`, `GroupBy`, or `All`).
 
 ```go
 package main
@@ -54,8 +57,7 @@ type Record struct {
 func main() {
 	csvInput := "id,val\n1,10\n2,bad\n3,30\n4,5\n"
 
-	// Wrap a fallible transform with retries, a circuit breaker, and a typed dead-letter handler.
-	parseStep := automi.Do(func(_ context.Context, row []string) (Record, error) {
+	parseRow := automi.Do(func(_ context.Context, row []string) (Record, error) {
 		v, err := strconv.Atoi(row[1])
 		if err != nil {
 			return Record{}, err
@@ -69,15 +71,26 @@ func main() {
 			return nil
 		})
 
+	validateAndScale := automi.Chain(
+		automi.Do(func(_ context.Context, r Record) (Record, error) {
+			if r.Value < 10 {
+				return Record{}, automi.ErrSkip
+			}
+			return r, nil
+		}),
+		automi.Do(func(_ context.Context, r Record) (Record, error) {
+			r.Value *= 2
+			return r, nil
+		}),
+	)
+
+	step := parseRow.Then(validateAndScale)
 	ctx := context.Background()
 
-	// Parallel enrichment preserving input order, followed by filtering and rate limiting.
 	records := automi.FromCSV(strings.NewReader(csvInput), automi.SkipHeader()).
-		ParMap(parseStep, automi.Workers(4), automi.Ordered()).
-		Filter(func(r Record) bool { return r.Value >= 10 }).
+		ParMap(step, automi.Workers(4), automi.Ordered()).
 		RateLimit(100, automi.Burst(10))
 
-	// Flush whenever 2 items accumulate or 200ms pass while idle, then consume synchronously.
 	err := automi.Batch(records, automi.MaxSize(2), automi.MaxWait(200*time.Millisecond)).
 		Into(ctx, automi.ToFunc(func(_ context.Context, batch []Record) error {
 			fmt.Printf("flushed batch: %+v\n", batch)
@@ -90,11 +103,19 @@ func main() {
 }
 ```
 
-In this example, `FromCSV` streams rows lazily while `ParMap` fans work across four goroutines and reorders outputs within a bounded in-flight window. Bad rows hit `OnError`, which logs the typed `[]string` input and returns `nil` so processing continues without aborting the stream. `Batch` emits a slice as soon as two records collect or `200ms` pass without new input, and `Into` blocks until the entire pipeline drains cleanly.
+`Do`, `Chain`, and `Then` compose fallible per-item work independently of execution mode. Passing `step` to `ParMap` fans items across four workers in input order, while bad rows route to `OnError` and return `nil` so healthy records keep moving. `Batch` emits a slice once two records accumulate or `200ms` pass idle, and `Into` blocks until the pipeline drains.
+
+For concurrent side-effect sinks without producing a downstream value, replace `Into` with `ParEach`:
+
+```go
+err := records.ParEach(ctx, 4, func(ctx context.Context, r Record) error {
+	return publishRecord(ctx, r)
+})
+```
 
 ## Reusable Sub-Pipelines and Native Iteration
 
-Reusable transformation stages do not require custom interfaces—any function `func(automi.Stream[A]) automi.Stream[B]` plugs straight into `.Through(...)`, and `.All(ctx)` exposes an `iter.Seq2[T, error]` for standard Go `for range` loops.
+Any function `func(automi.Stream[A]) automi.Stream[B]` plugs into `.Through(...)`, and `.All(ctx)` exposes an `iter.Seq2[T, error]` for Go `for range` loops.
 
 ```go
 func parsePositiveInts(s automi.Stream[string]) automi.Stream[int] {
@@ -122,36 +143,36 @@ for ev, err := range combined.All(ctx) {
 }
 ```
 
-When the `for range` loop breaks early, `Merge` cancels its internal child context and awaits both channel-reader goroutines before the iterator returns, preventing leaked producers.
+Breaking out of the `for range` loop early cancels `Merge`'s child context and awaits both upstream channel readers before returning.
 
 ## Combining Streams and Fan-Out to Multiple Sinks
 
-Multi-stream and multi-sink combinators coordinate cancellation across branches automatically.
+Multi-stream and multi-sink combinators coordinate cancellation automatically across branches.
 
 ```go
-// Pair typed items by position; ends cleanly when either stream closes.
 err := automi.Zip(automi.FromSeq(users), automi.FromChan(scores)).
 	Map(func(p automi.Pair[User, Score]) []string {
 		return []string{p.First.ID, strconv.Itoa(p.Second.Val)}
 	}).
 	Into(ctx, automi.ToCSV(auditFile))
 
-// Broadcast a stream concurrently to multiple sinks.
 err = automi.FanOut(ctx, combined,
 	automi.ToFunc(auditHandler),
 	automi.ToChan(metricsCh, automi.CloseOnDone()),
 )
 ```
 
-`Zip` cancels whichever stream remains active as soon as the shorter stream reaches EOF. `FanOut` delivers every item to all sinks concurrently; if any sink returns an error, sibling sinks and the upstream source cancel immediately.
+`Zip` cancels the longer stream as soon as the shorter stream closes. `FanOut` broadcasts each item concurrently across sinks and cancels sibling sinks on the first error.
 
 ## Connecting External Sources and Sinks
 
-Any pull-based client (`kafka-go`, NATS JetStream, gRPC `Recv()`, `database/sql` rows) integrates directly through `FromFunc` (returning `io.EOF` when finished and `automi.ErrSkip` to ignore an item) or by implementing the single-method `Source[T]` interface. Any destination with setup, batch commit, or flush semantics implements `Sink[T]` (`Consume(context.Context, iter.Seq2[T, error]) error`) or uses `SinkFunc[T]`.
+Pull-based clients (`kafka-go`, NATS JetStream, gRPC `Recv()`, `database/sql` rows) plug into `FromFunc` (returning `io.EOF` when complete and `automi.ErrSkip` to skip an item) or implement `Source[T]`. Destinations with setup, commit, or flush lifecycle implement `Sink[T]` or `SinkFunc[T]`.
+
+See [Custom Sources & Sinks](https://vladimirvivien.github.io/automi/components/extensions/) for complete adapter patterns.
 
 ## API Overview
 
-All primitives live in the root `github.com/vladimirvivien/automi` package.
+All primitives live in the root `github.com/vladimirvivien/automi` package. See the full [API Reference](https://vladimirvivien.github.io/automi/reference/api/) for exact signatures and options.
 
 | Category | Primitives |
 |---|---|
