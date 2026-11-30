@@ -1,4 +1,4 @@
-site_name: Automi
+site_name: automi
 site_description: Lightweight, errgroup-style streaming toolkit for Go 1.27
 site_author: Vladimir Vivien
 site_url: https://vladimirvivien.github.io/automi/
@@ -10,18 +10,16 @@ edit_uri: edit/main/docs/
 theme:
   name: material
   custom_dir: docs/overrides
-  logo: assets/images/automi-wordmark.svg
+  logo: assets/images/automi-logo-mark.svg
   favicon: assets/images/automi-logo-mark.svg
   palette:
-    - media: "(prefers-color-scheme: light)"
-      scheme: default
+    - scheme: default
       primary: custom
       accent: custom
       toggle:
         icon: material/weather-night
         name: Switch to dark mode
-    - media: "(prefers-color-scheme: dark)"
-      scheme: slate
+    - scheme: slate
       primary: custom
       accent: custom
       toggle:
@@ -39,7 +37,7 @@ theme:
     - content.action.edit
     - toc.follow
   font:
-    text: Plus Jakarta Sans
+    text: DM Sans
     code: JetBrains Mono
 
 plugins:
@@ -90,6 +88,12 @@ nav:
       - Stream Combinators: components/combinators.md
       - Sinks & Terminals: components/sinks.md
       - Custom Sources & Sinks: components/extensions.md
+  - Examples:
+      - Overview: examples/index.md
+      - API Enrichment & DLQ: examples/api-enrichment.md
+      - Multi-Region Log Pipeline: examples/log-aggregation.md
+      - Alerts, FanOut & ParEach: examples/webhook-fanout.md
+      - Stream Reconciliation: examples/reconciliation.md
   - Reference:
       - API Reference: reference/api.md
       - Options & Defaults: reference/options.md

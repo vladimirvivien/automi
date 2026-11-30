@@ -37,18 +37,20 @@
 
   <div class="md-footer-sitemap md-grid">
     <div class="md-footer-sitemap__brand">
-      <a href="{{ '' | url }}" aria-label="Automi home">
-        <img src="{{ 'assets/images/automi-wordmark.svg' | url }}" alt="Automi">
+      <a href="{{ '' | url }}" class="md-footer-sitemap__brand-link" aria-label="Automi home">
+        <img src="{{ 'assets/images/automi-logo-mark.svg' | url }}" alt="Automi logo">
+        <span>automi</span>
       </a>
-      <p>Zero-dependency Go 1.27 streaming toolkit built on generic methods and <code>iter.Seq2</code>.</p>
+      <p>Lightweight, zero-dependency streaming toolkit for Go 1.27 built on generic methods and <code>iter.Seq2</code>.</p>
     </div>
     <div class="md-footer-sitemap__col">
-      <h4>Getting Started</h4>
+      <h4>Getting Started &amp; Examples</h4>
       <ul>
-        <li><a href="{{ 'getting-started/' | url }}">Overview</a></li>
-        <li><a href="{{ 'getting-started/installation/' | url }}">Installation</a></li>
+        <li><a href="{{ 'getting-started/' | url }}">Toolkit Overview</a></li>
         <li><a href="{{ 'getting-started/quickstart/' | url }}">Quickstart</a></li>
         <li><a href="{{ 'getting-started/execution-model/' | url }}">Execution Model</a></li>
+        <li><a href="{{ 'examples/' | url }}">All Examples</a></li>
+        <li><a href="{{ 'examples/api-enrichment/' | url }}">API Enrichment &amp; DLQ</a></li>
       </ul>
     </div>
     <div class="md-footer-sitemap__col">
@@ -65,7 +67,7 @@
       </ul>
     </div>
     <div class="md-footer-sitemap__col">
-      <h4>Reference</h4>
+      <h4>Reference &amp; Project</h4>
       <ul>
         <li><a href="{{ 'reference/api/' | url }}">API Reference</a></li>
         <li><a href="{{ 'reference/options/' | url }}">Options &amp; Defaults</a></li>

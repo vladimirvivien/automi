@@ -4,6 +4,27 @@
 {{ super() }}
 
 <style>
+  :root,
+  [data-md-color-scheme="default"] {
+    --home-tok-kw: #057A55;
+    --home-tok-fn: #0284C7;
+    --home-tok-ty: #B45309;
+    --home-tok-str: #E11D48;
+    --home-tok-num: #D97706;
+    --home-tok-cm: #607D75;
+    --home-card-bg: #FFFFFF;
+  }
+
+  [data-md-color-scheme="slate"] {
+    --home-tok-kw: #34D399;
+    --home-tok-fn: #38BDF8;
+    --home-tok-ty: #FBBF24;
+    --home-tok-str: #FDA4AF;
+    --home-tok-num: #FDBA74;
+    --home-tok-cm: #8BA89E;
+    --home-card-bg: #162320;
+  }
+
   .md-main {
     flex-grow: 0;
   }
@@ -13,469 +34,711 @@
     margin-top: 0;
   }
   .md-content__inner {
-    max-width: 66rem;
+    max-width: 72rem;
     margin: 0 auto;
-    padding: 1.5rem 1.25rem 3rem;
+    padding: 2rem 1.25rem 3.5rem;
   }
 
-  /* Hero band: coral-to-tangerine sunrise gradient */
-  .tx-container {
-    padding: 3rem 0 3.25rem;
-    background: linear-gradient(135deg, #C93855 0%, #E8554E 52%, #F58F3B 100%);
+  /* Centered Sunlit Editorial Hero */
+  .meadow-hero {
     position: relative;
+    padding: 3.25rem 0 2.75rem;
+    background:
+      radial-gradient(ellipse 60% 55% at 20% 15%, rgba(254, 243, 199, 0.78), transparent 70%),
+      radial-gradient(ellipse 55% 55% at 85% 20%, rgba(224, 242, 254, 0.78), transparent 70%),
+      radial-gradient(ellipse 70% 60% at 50% 95%, rgba(220, 252, 231, 0.65), transparent 70%),
+      var(--md-default-bg-color);
+    border-bottom: 1px solid var(--automi-border);
     overflow: hidden;
   }
-  .tx-container::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: radial-gradient(circle at 82% 20%, rgba(167, 243, 208, 0.18), transparent 48%),
-                radial-gradient(circle at 12% 88%, rgba(255, 228, 132, 0.16), transparent 42%);
-    pointer-events: none;
+
+  [data-md-color-scheme="slate"] .meadow-hero {
+    background:
+      radial-gradient(ellipse 60% 55% at 20% 15%, rgba(251, 191, 36, 0.12), transparent 70%),
+      radial-gradient(ellipse 55% 55% at 85% 20%, rgba(56, 189, 248, 0.14), transparent 70%),
+      radial-gradient(ellipse 70% 60% at 50% 95%, rgba(52, 211, 153, 0.12), transparent 70%),
+      var(--md-default-bg-color);
   }
-  .tx-container > .md-grid {
-    max-width: 78rem;
-    position: relative;
-    z-index: 1;
+
+  .meadow-hero__inner {
+    max-width: 68rem;
+    margin: 0 auto;
+    padding: 0 1.25rem;
+    text-align: center;
   }
-  .tx-hero__split {
-    display: grid;
-    grid-template-columns: 1fr 1.12fr;
-    gap: 2.25rem;
-    align-items: center;
-    padding: 0 0.8rem;
-  }
-  .tx-hero__badge {
+
+  .meadow-hero__pill {
     display: inline-flex;
     align-items: center;
     gap: 0.45rem;
-    padding: 0.32rem 0.85rem;
+    padding: 0.34rem 0.9rem;
     border-radius: 999px;
-    background: rgba(255, 253, 251, 0.18);
-    border: 1px solid rgba(255, 255, 255, 0.35);
-    color: #FFFFFF;
+    background: var(--automi-pill-bg);
+    border: 1px solid var(--automi-border);
+    color: var(--automi-pill-ink);
+    font-family: 'Outfit', sans-serif;
     font-size: 0.78rem;
     font-weight: 700;
-    letter-spacing: 0.02em;
-    margin-bottom: 1rem;
+    margin-bottom: 1.15rem;
   }
-  .tx-hero__badge-dot {
+
+  .meadow-hero__pill-dot {
     width: 0.5rem;
     height: 0.5rem;
     border-radius: 50%;
-    background: #A7F3D0;
-  }
-  .tx-hero__headline {
-    font-size: clamp(2rem, 1.35rem + 2vw, 2.75rem);
-    font-weight: 900;
-    line-height: 1.1;
-    letter-spacing: -0.02em;
-    margin: 0 0 0.9rem;
-    color: #FFFFFF;
-  }
-  .tx-hero__headline span {
-    color: #FFE484;
-  }
-  .tx-hero__subhead {
-    font-size: 1.08rem;
-    line-height: 1.55;
-    margin: 0 0 1.35rem;
-    color: rgba(255, 250, 247, 0.94);
-    max-width: 36rem;
+    background: var(--automi-marigold);
   }
 
-  /* Install bar */
-  .hero-install {
+  .meadow-hero__title {
+    font-family: 'Outfit', sans-serif;
+    font-size: clamp(2.15rem, 1.45rem + 2.3vw, 3.25rem);
+    font-weight: 900;
+    line-height: 1.08;
+    letter-spacing: -0.028em;
+    color: var(--md-default-fg-color);
+    max-width: 44rem;
+    margin: 0 auto 1rem;
+  }
+
+  .meadow-hero__highlight {
+    color: var(--md-primary-fg-color);
+    text-decoration: underline;
+    text-decoration-color: var(--automi-marigold);
+    text-decoration-thickness: 4px;
+    text-underline-offset: 6px;
+  }
+
+  .meadow-hero__sub {
+    font-size: clamp(1rem, 0.9rem + 0.35vw, 1.16rem);
+    line-height: 1.6;
+    color: var(--md-default-fg-color--light);
+    max-width: 40rem;
+    margin: 0 auto 1.6rem;
+  }
+
+  .meadow-hero__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 2.2rem;
+  }
+
+  .meadow-btn {
     display: inline-flex;
     align-items: center;
-    gap: 0.6rem;
-    background: rgba(26, 14, 24, 0.84);
-    border: 1px solid rgba(255, 228, 132, 0.4);
-    border-radius: 0.65rem;
-    padding: 0.5rem 0.75rem;
-    margin-bottom: 1.4rem;
-    max-width: 100%;
-    box-shadow: 0 8px 24px rgba(26, 14, 24, 0.25);
+    gap: 0.45rem;
+    border-radius: 999px;
+    padding: 0.65rem 1.45rem;
+    font-family: 'Outfit', sans-serif;
+    font-size: 0.92rem;
+    font-weight: 700;
+    text-decoration: none;
+    transition: transform 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
   }
-  .hero-install__prompt {
-    color: #6EE7B7;
+
+  .meadow-btn:hover {
+    transform: translateY(-1px);
+  }
+
+  .meadow-btn--primary {
+    background: var(--md-primary-fg-color);
+    color: #FFFFFF;
+    box-shadow: 0 8px 20px rgba(13, 159, 110, 0.22);
+  }
+
+  .meadow-btn--primary:hover {
+    background: var(--md-primary-fg-color--dark);
+    color: #FFFFFF;
+  }
+
+  [data-md-color-scheme="slate"] .meadow-btn--primary {
+    color: #0E1B18;
+  }
+
+  .meadow-btn--secondary {
+    background: var(--home-card-bg);
+    color: var(--md-default-fg-color);
+    border: 1.5px solid var(--automi-border);
+  }
+
+  .meadow-btn--secondary:hover {
+    border-color: var(--automi-marigold);
+    background: var(--automi-cream-wash);
+  }
+
+  .meadow-install {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    background: var(--home-card-bg);
+    border: 1.5px solid var(--automi-border);
+    border-radius: 999px;
+    padding: 0.45rem 0.65rem 0.45rem 1rem;
+    box-shadow: 0 4px 14px rgba(21, 41, 36, 0.05);
+    max-width: 100%;
+  }
+
+  .meadow-install__prompt {
+    color: var(--md-primary-fg-color);
     font-family: var(--md-code-font-family, monospace);
     font-weight: 700;
-    font-size: 0.82rem;
+    font-size: 0.84rem;
     user-select: none;
   }
-  .hero-install__cmd {
-    color: #FFFDFB;
+
+  .meadow-install__cmd {
     font-family: var(--md-code-font-family, monospace);
-    font-size: clamp(0.72rem, 0.55rem + 0.35vw, 0.84rem);
+    font-size: 0.82rem;
+    color: var(--md-default-fg-color);
     white-space: nowrap;
     overflow-x: auto;
   }
-  .hero-install__btn {
-    background: rgba(255, 255, 255, 0.12);
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    color: #FFFFFF;
-    border-radius: 0.45rem;
-    padding: 0.24rem 0.58rem;
-    font-size: 0.72rem;
+
+  .meadow-install__copy {
+    border: none;
+    background: var(--automi-mint-wash);
+    color: var(--automi-pill-ink);
+    font-family: 'Outfit', sans-serif;
     font-weight: 700;
+    font-size: 0.74rem;
+    padding: 0.3rem 0.75rem;
+    border-radius: 999px;
     cursor: pointer;
-    transition: background 0.15s ease;
-  }
-  .hero-install__btn:hover {
-    background: rgba(255, 255, 255, 0.24);
+    transition: background-color 0.15s ease;
   }
 
-  .tx-hero__actions {
+  .meadow-install__copy:hover {
+    background: var(--automi-pill-bg);
+  }
+
+  /* Hero artwork frame */
+  .meadow-hero__art {
+    max-width: 58rem;
+    margin: 0 auto;
+    background: #FFFFFF;
+    border: 1px solid var(--automi-border);
+    border-radius: 1.15rem;
+    padding: 0.85rem 1.25rem;
+    box-shadow: 0 18px 46px rgba(21, 41, 36, 0.08);
+  }
+
+  .meadow-hero__art img {
+    width: 100%;
+    height: auto;
+    display: block;
+    border-radius: 0.75rem;
+  }
+
+  .meadow-hero__caption {
+    margin: 0.65rem 0 0.15rem;
+    font-size: 0.82rem;
+    color: #4A635C;
+    font-weight: 500;
+  }
+
+  /* Editorial Alternating Story Showcase */
+  .story-section {
+    display: grid;
+    grid-template-columns: 1.05fr 1fr;
+    gap: 2.25rem;
+    align-items: center;
+    margin: 2.5rem 0 3.75rem;
+  }
+
+  .story-section--flip .story-media {
+    order: 2;
+  }
+
+  .story-media {
+    background: #FFFFFF;
+    border: 1px solid var(--automi-border);
+    border-radius: 1rem;
+    padding: 0.85rem;
+    box-shadow: 0 12px 32px rgba(21, 41, 36, 0.06);
+  }
+
+  .story-media img {
+    width: 100%;
+    height: auto;
+    display: block;
+    border-radius: 0.65rem;
+  }
+
+  .story-tag {
+    display: inline-block;
+    font-family: 'Outfit', sans-serif;
+    font-size: 0.74rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    padding: 0.28rem 0.7rem;
+    border-radius: 999px;
+    margin-bottom: 0.65rem;
+  }
+
+  .story-tag--sky { background: var(--automi-sky-wash); color: #0369A1; }
+  .story-tag--amber { background: var(--automi-cream-wash); color: #B45309; }
+  .story-tag--mint { background: var(--automi-pill-bg); color: var(--automi-pill-ink); }
+  [data-md-color-scheme="slate"] .story-tag--sky { color: #38BDF8; }
+  [data-md-color-scheme="slate"] .story-tag--amber { color: #FBBF24; }
+
+  .story-copy h2 {
+    margin: 0 0 0.55rem;
+    font-family: 'Outfit', sans-serif;
+    font-size: 1.55rem;
+    font-weight: 800;
+    line-height: 1.18;
+  }
+
+  .story-copy p {
+    margin: 0 0 1rem;
+    color: var(--md-default-fg-color--light);
+    font-size: 0.94rem;
+    line-height: 1.58;
+  }
+
+  .story-links {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.65rem;
-  }
-  .tx-hero__actions .md-button {
-    border-radius: 999px;
-    padding: 0.58rem 1.3rem;
-    font-size: 0.88rem;
+    gap: 0.9rem;
+    margin-top: 0.85rem;
+    font-size: 0.86rem;
     font-weight: 700;
-    text-decoration: none;
-    border: 2px solid #FFFFFF;
-    color: #FFFFFF;
-    transition: transform 0.15s ease, background 0.15s ease;
-  }
-  .tx-hero__actions .md-button:hover {
-    transform: translateY(-1px);
-    background: rgba(255, 255, 255, 0.16);
-  }
-  .tx-hero__actions .md-button--primary {
-    background: #FFFFFF;
-    color: #B83549;
-    border-color: #FFFFFF;
-  }
-  .tx-hero__actions .md-button--primary:hover {
-    background: #FFE484;
-    border-color: #FFE484;
-    color: #271523;
   }
 
-  /* Interactive hero code card */
-  .hero-code-card {
-    background: #221926;
-    border-radius: 0.85rem;
-    border: 1px solid rgba(255, 228, 132, 0.25);
-    box-shadow: 0 20px 44px rgba(26, 14, 24, 0.34);
+  .story-links a {
+    text-decoration: none;
+  }
+
+  /* Airy light code panels on home */
+  .light-code-card {
+    background: var(--md-code-bg-color);
+    border: 1px solid var(--automi-border);
+    border-left: 4px solid var(--md-primary-fg-color);
+    border-radius: 0.75rem;
+    box-shadow: var(--code-card-shadow);
     overflow: hidden;
   }
-  .hero-code-tabs {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.25rem;
-    padding: 0.65rem 0.85rem;
-    background: #1A0E18;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-  }
-  .hero-code-tab {
-    background: transparent;
-    border: none;
-    color: rgba(255, 246, 240, 0.72);
-    font-size: 0.76rem;
-    font-weight: 700;
-    padding: 0.35rem 0.7rem;
-    border-radius: 0.45rem;
-    cursor: pointer;
-    transition: background 0.15s ease, color 0.15s ease;
-  }
-  .hero-code-tab:hover {
-    color: #FFFFFF;
-    background: rgba(255, 255, 255, 0.08);
-  }
-  .hero-code-tab.is-active {
-    background: #D9485C;
-    color: #FFFFFF;
-  }
-  .hero-code-panel {
-    display: none;
-  }
-  .hero-code-panel.is-active {
-    display: block;
-  }
+
   .home-code-pre {
     margin: 0 !important;
-    padding: 1.05rem 1.2rem !important;
+    padding: 0.95rem 1.1rem !important;
     font-family: var(--md-code-font-family, monospace);
-    font-size: 0.78rem;
+    font-size: 0.79rem;
     line-height: 1.56;
-    color: #F8F4F6;
+    color: var(--md-code-fg-color);
     overflow-x: auto;
     background: transparent !important;
     border: none !important;
     box-shadow: none !important;
   }
-  .tok-kw { color: #FF8FA0; font-weight: 600; }
-  .tok-fn { color: #6EE7B7; }
-  .tok-ty { color: #FFE484; }
-  .tok-str { color: #FFB085; }
-  .tok-num { color: #FDBA74; }
-  .tok-cm { color: #A695A8; font-style: italic; }
+
+  .tok-kw { color: var(--home-tok-kw); font-weight: 700; }
+  .tok-fn { color: var(--home-tok-fn); font-weight: 600; }
+  .tok-ty { color: var(--home-tok-ty); }
+  .tok-str { color: var(--home-tok-str); }
+  .tok-num { color: var(--home-tok-num); }
+  .tok-cm { color: var(--home-tok-cm); font-style: italic; }
 
   @media (max-width: 56em) {
-    .tx-hero__split {
+    .story-section {
       grid-template-columns: 1fr;
+      gap: 1.35rem;
+    }
+    .story-section--flip .story-media {
+      order: 0;
     }
   }
 
-  /* Capability grid */
-  .automi-section-title {
+  /* Interactive Examples Strip */
+  .examples-showcase {
+    padding: 1.85rem;
+    border-radius: 1rem;
+    background: var(--automi-surface-soft);
+    border: 1px solid var(--automi-border);
+    margin: 1rem 0 3.25rem;
+  }
+
+  .examples-showcase__head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 1rem;
+    margin-bottom: 1.1rem;
+  }
+
+  .examples-showcase__head h2 {
+    margin: 0 0 0.25rem;
+    font-family: 'Outfit', sans-serif;
     font-size: 1.55rem;
     font-weight: 800;
-    margin: 0.5rem 0 0.4rem;
-    letter-spacing: -0.02em;
   }
-  .automi-section-lead {
-    margin: 0 0 1.5rem;
-    color: var(--md-default-fg-color--light);
-    max-width: 44rem;
-  }
-  .cap-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-    gap: 1.25rem;
-    margin-bottom: 2.75rem;
-  }
-  .cap-card {
-    display: flex;
-    flex-direction: column;
-    padding: 1.35rem;
-    border-radius: 0.85rem;
-    background: var(--md-default-bg-color--light, #FFFFFF);
-    border: 1px solid var(--automi-card-border);
-    box-shadow: 0 4px 14px rgba(184, 53, 73, 0.05);
-    text-decoration: none;
-    color: inherit;
-    transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
-  }
-  [data-md-color-scheme="default"] .cap-card {
-    background: #FFFFFF;
-  }
-  .cap-card:hover {
-    transform: translateY(-2px);
-    border-color: var(--md-accent-fg-color);
-    box-shadow: 0 10px 24px rgba(217, 72, 92, 0.12);
-  }
-  .cap-card__icon {
-    width: 2.25rem;
-    height: 2.25rem;
-    border-radius: 0.6rem;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    margin-bottom: 0.85rem;
-  }
-  .cap-card__icon--coral { background: #FDE8EC; color: #C93855; }
-  .cap-card__icon--mint { background: #E6F8F4; color: #0F9D8A; }
-  .cap-card__icon--amber { background: #FFF1E6; color: #D96012; }
-  [data-md-color-scheme="slate"] .cap-card__icon--coral { background: rgba(244, 107, 122, 0.16); color: #FF8FA0; }
-  [data-md-color-scheme="slate"] .cap-card__icon--mint { background: rgba(52, 211, 153, 0.16); color: #34D399; }
-  [data-md-color-scheme="slate"] .cap-card__icon--amber { background: rgba(251, 146, 60, 0.16); color: #FB923C; }
-  .cap-card__icon svg {
-    width: 1.25rem;
-    height: 1.25rem;
-    fill: currentColor;
-  }
-  .cap-card h3 {
-    margin: 0 0 0.45rem;
-    font-size: 1.02rem;
-    font-weight: 800;
-  }
-  .cap-card p {
+
+  .examples-showcase__head p {
     margin: 0;
+    color: var(--md-default-fg-color--light);
+    font-size: 0.92rem;
+  }
+
+  .ex-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-bottom: 1rem;
+  }
+
+  .ex-tab {
+    border: 1px solid var(--automi-border);
+    background: var(--home-card-bg);
+    color: var(--md-default-fg-color--light);
+    font-family: 'Outfit', sans-serif;
+    font-size: 0.82rem;
+    font-weight: 700;
+    padding: 0.42rem 0.9rem;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .ex-tab:hover {
+    border-color: var(--md-primary-fg-color);
+    color: var(--md-primary-fg-color--dark);
+  }
+
+  .ex-tab.is-active {
+    background: var(--md-primary-fg-color);
+    border-color: var(--md-primary-fg-color);
+    color: #FFFFFF;
+  }
+
+  [data-md-color-scheme="slate"] .ex-tab.is-active {
+    color: #0E1B18;
+  }
+
+  .ex-panel {
+    display: none;
+  }
+
+  .ex-panel.is-active {
+    display: block;
+  }
+
+  .ex-panel__meta {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    margin-top: 0.85rem;
     font-size: 0.88rem;
-    line-height: 1.5;
+  }
+
+  .ex-panel__meta span {
     color: var(--md-default-fg-color--light);
   }
 
-  /* Flow showcase strip */
-  .flow-banner {
-    display: grid;
-    grid-template-columns: 1.1fr 0.9fr;
-    gap: 2rem;
-    align-items: center;
-    padding: 1.75rem;
-    border-radius: 0.95rem;
-    background: var(--automi-peach-soft);
-    border: 1px solid var(--automi-card-border);
-    margin-bottom: 2.75rem;
-  }
-  .flow-banner__media {
-    background: #FFFFFF;
-    border-radius: 0.75rem;
-    padding: 0.85rem;
-    border: 1px solid rgba(217, 72, 92, 0.12);
-  }
-  .flow-banner__media img {
-    width: 100%;
-    height: auto;
-    display: block;
-  }
-  .flow-banner__copy h2 {
-    margin: 0 0 0.6rem;
-    font-size: 1.35rem;
-    font-weight: 800;
-  }
-  .flow-banner__copy p {
-    margin: 0 0 1rem;
-    font-size: 0.92rem;
-    line-height: 1.55;
-  }
-  .flow-links {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.5rem;
-  }
-  .flow-links a {
-    display: block;
-    padding: 0.45rem 0.75rem;
-    border-radius: 0.5rem;
-    background: var(--md-default-bg-color);
-    border: 1px solid var(--automi-card-border);
-    font-size: 0.84rem;
+  .ex-panel__meta a {
     font-weight: 700;
     text-decoration: none;
   }
-  .flow-links a:hover {
-    border-color: var(--automi-mint);
-    color: var(--automi-mint);
-  }
-  @media (max-width: 56em) {
-    .flow-banner {
-      grid-template-columns: 1fr;
-    }
+
+  /* Pastel Bento Directory */
+  .bento-title {
+    font-family: 'Outfit', sans-serif;
+    font-size: 1.55rem;
+    font-weight: 800;
+    margin: 0 0 0.35rem;
   }
 
-  /* Track cards */
-  .track-grid {
+  .bento-lead {
+    margin: 0 0 1.35rem;
+    color: var(--md-default-fg-color--light);
+  }
+
+  .bento-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-    gap: 1.15rem;
+    gap: 1.1rem;
   }
-  .track-card {
+
+  .bento-card {
     padding: 1.25rem;
-    border-radius: 0.8rem;
-    border: 1px solid var(--automi-card-border);
-    background: var(--md-default-bg-color--light, #FFFFFF);
+    border-radius: 0.9rem;
+    border: 1px solid var(--automi-border);
   }
-  [data-md-color-scheme="default"] .track-card {
-    background: #FFFFFF;
-  }
-  .track-card h3 {
-    margin: 0 0 0.65rem;
-    font-size: 1rem;
+
+  .bento-card--mint { background: var(--automi-mint-wash); }
+  .bento-card--sky { background: var(--automi-sky-wash); }
+  .bento-card--cream { background: var(--automi-cream-wash); }
+  .bento-card--peach { background: var(--automi-peach-wash); }
+
+  .bento-card h3 {
+    margin: 0 0 0.7rem;
+    font-family: 'Outfit', sans-serif;
+    font-size: 1.04rem;
     font-weight: 800;
-    color: var(--md-primary-fg-color);
   }
-  .track-card ul {
+
+  .bento-card ul {
     list-style: none;
     padding: 0;
     margin: 0;
   }
-  .track-card li {
-    margin-bottom: 0.42rem;
+
+  .bento-card li {
+    margin-bottom: 0.4rem;
     font-size: 0.88rem;
   }
-  .track-card a {
+
+  .bento-card a {
     text-decoration: none;
     font-weight: 600;
   }
 </style>
 
-<section class="tx-container">
-  <div class="md-grid">
-    <div class="tx-hero__split">
-      <div>
-        <div class="tx-hero__badge">
-          <span class="tx-hero__badge-dot"></span>
-          <span>v0.5 &middot; Go 1.27 Generic Methods &middot; Zero Dependencies</span>
-        </div>
-        <h1 class="tx-hero__headline">
-          Structured-concurrency streaming <span>for Go</span>
-        </h1>
-        <p class="tx-hero__subhead">
-          Compose type-safe data pipelines with lazy <code>iter.Seq2</code> fusion, bounded worker pools, resilient per-item steps, timed batching, and clean cancellation teardown.
-        </p>
-        <div class="hero-install">
-          <span class="hero-install__prompt">$</span>
-          <code class="hero-install__cmd" id="automi-install-cmd">go get github.com/vladimirvivien/automi</code>
-          <button type="button" class="hero-install__btn" id="automi-copy-btn" aria-label="Copy install command">Copy</button>
-        </div>
-        <div class="tx-hero__actions">
-          <a href="{{ 'getting-started/' | url }}" class="md-button md-button--primary">Get Started</a>
-          <a href="{{ 'components/' | url }}" class="md-button">Explore Components</a>
-          <a href="{{ 'reference/api/' | url }}" class="md-button">API Reference</a>
-        </div>
+<section class="meadow-hero">
+  <div class="meadow-hero__inner">
+    <div class="meadow-hero__pill">
+      <span class="meadow-hero__pill-dot"></span>
+      <span>v0.5 &middot; Go 1.27 Generic Methods &middot; Zero Dependencies</span>
+    </div>
+
+    <h1 class="meadow-hero__title">
+      Build bounded, type-safe <span class="meadow-hero__highlight">data streams</span> in Go
+    </h1>
+
+    <p class="meadow-hero__sub">
+      Fuse synchronous stages over <code>iter.Seq2</code> with zero extra goroutines, compose resilient per-item steps, and control concurrency across any source and sink.
+    </p>
+
+    <div class="meadow-hero__actions">
+      <a href="{{ 'getting-started/' | url }}" class="meadow-btn meadow-btn--primary">Get Started</a>
+      <a href="{{ 'examples/' | url }}" class="meadow-btn meadow-btn--secondary">Browse Examples</a>
+      <div class="meadow-install">
+        <span class="meadow-install__prompt">$</span>
+        <code class="meadow-install__cmd" id="automi-install-cmd">go get github.com/vladimirvivien/automi</code>
+        <button type="button" class="meadow-install__copy" id="automi-copy-btn">Copy</button>
       </div>
+    </div>
 
-      <div class="hero-code-card" role="region" aria-label="Automi pipeline examples">
-        <div class="hero-code-tabs" role="tablist">
-          <button type="button" class="hero-code-tab is-active" role="tab" aria-selected="true" data-panel="hero-panel-steps">Pipeline + Steps</button>
-          <button type="button" class="hero-code-tab" role="tab" aria-selected="false" data-panel="hero-panel-par">ParMap &amp; ParEach</button>
-          <button type="button" class="hero-code-tab" role="tab" aria-selected="false" data-panel="hero-panel-batch">Timed Batching</button>
-          <button type="button" class="hero-code-tab" role="tab" aria-selected="false" data-panel="hero-panel-comb">Combinators</button>
-        </div>
+    <div class="meadow-hero__art">
+      <img src="{{ 'assets/images/hero-pipeline.png' | url }}" alt="Illustration of a streaming pipeline flowing from sources through filters, parallel workers, and a timed batch collector into sinks">
+      <p class="meadow-hero__caption">
+        Sources emit lazy values into fused filters, bounded worker pools, and timed batch collectors before draining cleanly into sinks.
+      </p>
+    </div>
+  </div>
+</section>
+{% endblock %}
 
-        <div id="hero-panel-steps" class="hero-code-panel is-active">
-<pre class="home-code-pre"><code><span class="tok-cm">// Build resilient steps independent of concurrency mode</span>
-step := automi.<span class="tok-fn">Do</span>(fetchProfile).
-    <span class="tok-fn">Retry</span>(<span class="tok-num">3</span>, <span class="tok-num">50</span>*time.Millisecond, automi.<span class="tok-fn">Jitter</span>(<span class="tok-num">0.2</span>)).
+{% block content %}
+<!-- Band 1: Source -> Stream -> Sink -->
+<div class="story-section">
+  <div class="story-media">
+    <img src="{{ 'assets/images/concept-stream-flow.png' | url }}" alt="Concept illustration showing a source portal feeding items along a stream ribbon through a transform ring and filter sieve into a sink vessel">
+  </div>
+  <div class="story-copy">
+    <span class="story-tag story-tag--sky">Lazy Iterator Fusion</span>
+    <h2>Source &rarr; Stream &rarr; Sink without channel churn</h2>
+    <p>
+      Calling <code>FromCSV</code>, <code>Filter</code>, and <code>Map</code> creates immutable pull iterators over <code>iter.Seq2</code>. Synchronous chains execute inline on a single loop with zero background goroutines until an async boundary is needed.
+    </p>
+    <div class="light-code-card">
+<pre class="home-code-pre"><code><span class="tok-kw">err</span> := automi.<span class="tok-fn">FromCSV</span>(file, automi.<span class="tok-fn">SkipHeader</span>()).
+    <span class="tok-fn">Filter</span>(<span class="tok-kw">func</span>(r []<span class="tok-ty">string</span>) <span class="tok-ty">bool</span> { <span class="tok-kw">return</span> len(r) == <span class="tok-num">3</span> }).
+    <span class="tok-fn">Map</span>(toNormalizedRow).
+    <span class="tok-fn">Into</span>(ctx, automi.<span class="tok-fn">ToCSV</span>(outWriter))</code></pre>
+    </div>
+    <div class="story-links">
+      <a href="{{ 'getting-started/execution-model/' | url }}">Read Execution Model &rarr;</a>
+      <a href="{{ 'components/sources/' | url }}">Explore Sources &rarr;</a>
+    </div>
+  </div>
+</div>
+
+<!-- Band 2: Composable Resilient Steps -->
+<div class="story-section story-section--flip">
+  <div class="story-media">
+    <img src="{{ 'assets/images/concept-steps-resilience.png' | url }}" alt="Concept illustration of three linked processing steps featuring retry backoff, a circuit breaker shield gate, and a dead-letter side chute for failed items">
+  </div>
+  <div class="story-copy">
+    <span class="story-tag story-tag--amber">Resilient Step Chains</span>
+    <h2>Wrap retries, breakers, and DLQs in reusable Steps</h2>
+    <p>
+      <code>Do</code>, <code>Then</code>, and <code>Chain</code> compose fallible transforms cleanly. Attach <code>Retry</code>, <code>CircuitBreaker</code>, and typed <code>OnError</code> dead-letter routing once, then run sequentially via <code>TryMap</code> or concurrently via <code>ParMap</code>.
+    </p>
+    <div class="light-code-card">
+<pre class="home-code-pre"><code>enrich := automi.<span class="tok-fn">Do</span>(fetchAccount).
+    <span class="tok-fn">Retry</span>(<span class="tok-num">3</span>, <span class="tok-num">25</span>*time.Millisecond, automi.<span class="tok-fn">Jitter</span>(<span class="tok-num">0.2</span>)).
     <span class="tok-fn">CircuitBreaker</span>(<span class="tok-num">5</span>, <span class="tok-num">15</span>*time.Second).
-    <span class="tok-fn">OnError</span>(routeToDLQ).
-    <span class="tok-fn">Then</span>(automi.<span class="tok-fn">Chain</span>(validateRecord, enrichTags))
+    <span class="tok-fn">OnError</span>(recordDeadLetter).
+    <span class="tok-fn">Then</span>(automi.<span class="tok-fn">Chain</span>(validateOrder, applyDiscount))</code></pre>
+    </div>
+    <div class="story-links">
+      <a href="{{ 'components/steps/' | url }}">Explore Steps &amp; Resilience &rarr;</a>
+      <a href="{{ 'examples/api-enrichment/' | url }}">See Enrichment Example &rarr;</a>
+    </div>
+  </div>
+</div>
 
-records, err := automi.<span class="tok-fn">FromCSV</span>(reader, automi.<span class="tok-fn">SkipHeader</span>()).
-    <span class="tok-fn">ParMap</span>(step, automi.<span class="tok-fn">Workers</span>(<span class="tok-num">8</span>), automi.<span class="tok-fn">Ordered</span>()).
-    <span class="tok-fn">Collect</span>(ctx)</code></pre>
-        </div>
+<!-- Band 3: Bounded Concurrency & Timed Batching -->
+<div class="story-section">
+  <div class="story-media">
+    <img src="{{ 'assets/images/concept-concurrency-batch.png' | url }}" alt="Concept illustration of one stream splitting across four parallel worker lanes before converging into a timed batch tray releasing grouped packets">
+  </div>
+  <div class="story-copy">
+    <span class="story-tag story-tag--mint">Bounded Workers &amp; Batching</span>
+    <h2>Bound workers, keep order, and flush on size or timer</h2>
+    <p>
+      <code>ParMap</code> and <code>ParEach</code> cap concurrent goroutines cleanly, recover panics into errors, and fall back inline with zero goroutines when configured with a single worker. Pair with <code>Batch</code> to flush full slices or partial windows after idle intervals.
+    </p>
+    <div class="light-code-card">
+<pre class="home-code-pre"><code>ready := automi.<span class="tok-fn">FromLines</span>(logs).
+    <span class="tok-fn">ParMap</span>(enrich, automi.<span class="tok-fn">Workers</span>(<span class="tok-num">8</span>), automi.<span class="tok-fn">Ordered</span>())
 
-        <div id="hero-panel-par" class="hero-code-panel">
-<pre class="home-code-pre"><code><span class="tok-cm">// Toggle between inline serial execution and bounded workers</span>
-stream := automi.<span class="tok-fn">FromLines</span>(input).
-    <span class="tok-fn">Filter</span>(isRelevant).
-    <span class="tok-fn">ParMap</span>(parseEvent, automi.<span class="tok-fn">Workers</span>(cfg.Workers))
+<span class="tok-kw">err</span> := automi.<span class="tok-fn">Batch</span>(ready, automi.<span class="tok-fn">MaxSize</span>(<span class="tok-num">64</span>), automi.<span class="tok-fn">MaxWait</span>(<span class="tok-num">200</span>*time.Millisecond)).
+    <span class="tok-fn">Into</span>(ctx, automi.<span class="tok-fn">ToFunc</span>(bulkWrite))</code></pre>
+    </div>
+    <div class="story-links">
+      <a href="{{ 'components/concurrency/' | url }}">Explore Concurrency &rarr;</a>
+      <a href="{{ 'components/flow-control/' | url }}">Explore Flow Control &rarr;</a>
+    </div>
+  </div>
+</div>
 
-<span class="tok-cm">// Bounded side-effect terminal with automatic sibling cancellation</span>
-err := stream.<span class="tok-fn">ParEach</span>(ctx, <span class="tok-num">4</span>, <span class="tok-kw">func</span>(ctx context.Context, ev <span class="tok-ty">Event</span>) <span class="tok-ty">error</span> {
-    <span class="tok-kw">return</span> publishEvent(ctx, ev)
-})</code></pre>
-        </div>
+<!-- Interactive Examples Showcase -->
+<section class="examples-showcase" aria-label="Real-world examples">
+  <div class="examples-showcase__head">
+    <div>
+      <h2>Complete, Runnable Examples</h2>
+      <p>Four self-contained Go programs showcasing end-to-end streaming patterns.</p>
+    </div>
+    <a href="{{ 'examples/' | url }}" class="meadow-btn meadow-btn--secondary">View All Examples &rarr;</a>
+  </div>
 
-        <div id="hero-panel-batch" class="hero-code-panel">
-<pre class="home-code-pre"><code><span class="tok-cm">// Buffer bursts, pace emission, and flush on size or idle wait</span>
-shaped := automi.<span class="tok-fn">FromChan</span>(events).
-    <span class="tok-fn">BufferDrop</span>(<span class="tok-num">256</span>, reportEvicted, automi.<span class="tok-fn">DropOldest</span>()).
-    <span class="tok-fn">Debounce</span>(<span class="tok-num">25</span>*time.Millisecond).
-    <span class="tok-fn">RateLimit</span>(<span class="tok-num">100</span>, automi.<span class="tok-fn">Burst</span>(<span class="tok-num">10</span>))
+  <div class="ex-tabs" role="tablist">
+    <button type="button" class="ex-tab is-active" role="tab" aria-selected="true" data-ex="ex-api">API Enrichment &amp; DLQ</button>
+    <button type="button" class="ex-tab" role="tab" aria-selected="false" data-ex="ex-logs">Multi-Region Logs</button>
+    <button type="button" class="ex-tab" role="tab" aria-selected="false" data-ex="ex-fanout">Alerts &amp; FanOut</button>
+    <button type="button" class="ex-tab" role="tab" aria-selected="false" data-ex="ex-zip">Reconciliation</button>
+  </div>
 
-err := automi.<span class="tok-fn">Batch</span>(shaped, automi.<span class="tok-fn">MaxSize</span>(<span class="tok-num">64</span>), automi.<span class="tok-fn">MaxWait</span>(<span class="tok-num">200</span>*time.Millisecond)).
-    <span class="tok-fn">Into</span>(ctx, automi.<span class="tok-fn">ToFunc</span>(writeBulk))</code></pre>
-        </div>
+  <div id="ex-api" class="ex-panel is-active">
+    <div class="light-code-card">
+<pre class="home-code-pre"><code><span class="tok-kw">err</span> := automi.<span class="tok-fn">FromCSV</span>(strings.<span class="tok-fn">NewReader</span>(csvData), automi.<span class="tok-fn">SkipHeader</span>()).
+    <span class="tok-fn">ParMap</span>(enrichStep, automi.<span class="tok-fn">Workers</span>(<span class="tok-num">4</span>), automi.<span class="tok-fn">Ordered</span>()).
+    <span class="tok-fn">Map</span>(orderToCSVRow).
+    <span class="tok-fn">Into</span>(ctx, automi.<span class="tok-fn">ToCSV</span>(&amp;out))</code></pre>
+    </div>
+    <div class="ex-panel__meta">
+      <span>CSV ingestion, exponential retry, circuit breaker, typed DLQ capture, and ordered workers.</span>
+      <a href="{{ 'examples/api-enrichment/' | url }}">Read Full Program &rarr;</a>
+    </div>
+  </div>
 
-        <div id="hero-panel-comb" class="hero-code-panel">
-<pre class="home-code-pre"><code><span class="tok-cm">// Combine sources, pair lockstep streams, or broadcast to sinks</span>
-paired := automi.<span class="tok-fn">Zip</span>(automi.<span class="tok-fn">FromSeq</span>(users), automi.<span class="tok-fn">FromChan</span>(scores))
-merged := automi.<span class="tok-fn">Merge</span>(automi.<span class="tok-fn">FromChan</span>(east), automi.<span class="tok-fn">FromChan</span>(west))
+  <div id="ex-logs" class="ex-panel">
+    <div class="light-code-card">
+<pre class="home-code-pre"><code>alertLogs := automi.<span class="tok-fn">Merge</span>(automi.<span class="tok-fn">FromChan</span>(east), automi.<span class="tok-fn">FromChan</span>(west)).
+    <span class="tok-fn">BufferDrop</span>(<span class="tok-num">32</span>, countDrop, automi.<span class="tok-fn">DropOldest</span>()).
+    <span class="tok-fn">TryMap</span>(parseAlertEntry).
+    <span class="tok-fn">RateLimit</span>(<span class="tok-num">200</span>, automi.<span class="tok-fn">Burst</span>(<span class="tok-num">8</span>))
 
-err := automi.<span class="tok-fn">FanOut</span>(ctx, merged,
-    automi.<span class="tok-fn">ToFunc</span>(writeAuditLog),
-    automi.<span class="tok-fn">ToChan</span>(metricsCh, automi.<span class="tok-fn">CloseOnDone</span>()),
-)
-_ = paired</code></pre>
-        </div>
-      </div>
+<span class="tok-kw">err</span> := automi.<span class="tok-fn">Batch</span>(alertLogs, automi.<span class="tok-fn">MaxSize</span>(<span class="tok-num">2</span>), automi.<span class="tok-fn">MaxWait</span>(<span class="tok-num">50</span>*time.Millisecond)).
+    <span class="tok-fn">Into</span>(ctx, automi.<span class="tok-fn">ToFunc</span>(flushAlertBatch))</code></pre>
+    </div>
+    <div class="ex-panel__meta">
+      <span>Concurrent stream fan-in, ring-buffered burst shedding, token-bucket pacing, and timed batching.</span>
+      <a href="{{ 'examples/log-aggregation/' | url }}">Read Full Program &rarr;</a>
+    </div>
+  </div>
+
+  <div id="ex-fanout" class="ex-panel">
+    <div class="light-code-card">
+<pre class="home-code-pre"><code>formatted := automi.<span class="tok-fn">FromChan</span>(rawStates).
+    <span class="tok-fn">Debounce</span>(<span class="tok-num">35</span>*time.Millisecond).
+    <span class="tok-fn">Map</span>(formatAlertLine)
+
+<span class="tok-kw">err</span> := automi.<span class="tok-fn">FanOut</span>(ctx, formatted,
+    automi.<span class="tok-fn">ToWriter</span>[<span class="tok-ty">string</span>](&amp;auditLog),
+    automi.<span class="tok-fn">ToChan</span>(alertCh, automi.<span class="tok-fn">CloseOnDone</span>()),
+)</code></pre>
+    </div>
+    <div class="ex-panel__meta">
+      <span>Debounced status updates broadcast concurrently to an audit writer and a <code>ParEach</code> webhook dispatcher.</span>
+      <a href="{{ 'examples/webhook-fanout/' | url }}">Read Full Program &rarr;</a>
+    </div>
+  </div>
+
+  <div id="ex-zip" class="ex-panel">
+    <div class="light-code-card">
+<pre class="home-code-pre"><code>discrepancies, err := automi.<span class="tok-fn">Zip</span>(automi.<span class="tok-fn">FromSlice</span>(invoices), automi.<span class="tok-fn">FromSeq</span>(settlements)).
+    <span class="tok-fn">TryMap</span>(compareInvoicePair).
+    <span class="tok-fn">GroupBy</span>(ctx, <span class="tok-kw">func</span>(d <span class="tok-ty">Discrepancy</span>) <span class="tok-ty">string</span> { <span class="tok-kw">return</span> d.Region })</code></pre>
+    </div>
+    <div class="ex-panel__meta">
+      <span>Lockstep stream pairing with <code>Zip</code>, line-item expansion via <code>FlatMap</code>, <code>GroupBy</code>, and <code>Reduce</code>.</span>
+      <a href="{{ 'examples/reconciliation/' | url }}">Read Full Program &rarr;</a>
     </div>
   </div>
 </section>
 
+<!-- Bento Documentation Map -->
+<h2 class="bento-title">Explore the Documentation</h2>
+<p class="bento-lead">Jump straight to guides, component manuals, runnable programs, or signature tables.</p>
+
+<div class="bento-grid">
+  <div class="bento-card bento-card--mint">
+    <h3>Getting Started</h3>
+    <ul>
+      <li><a href="{{ 'getting-started/' | url }}">Toolkit Overview</a></li>
+      <li><a href="{{ 'getting-started/installation/' | url }}">Installation (Go 1.27+)</a></li>
+      <li><a href="{{ 'getting-started/quickstart/' | url }}">End-to-End Quickstart</a></li>
+      <li><a href="{{ 'getting-started/execution-model/' | url }}">Execution Model</a></li>
+    </ul>
+  </div>
+
+  <div class="bento-card bento-card--sky">
+    <h3>Components</h3>
+    <ul>
+      <li><a href="{{ 'components/sources/' | url }}">Sources &amp; I/O</a></li>
+      <li><a href="{{ 'components/transforms/' | url }}">Synchronous Transforms</a></li>
+      <li><a href="{{ 'components/steps/' | url }}">Steps &amp; Resilience</a></li>
+      <li><a href="{{ 'components/concurrency/' | url }}">Bounded Concurrency</a></li>
+      <li><a href="{{ 'components/flow-control/' | url }}">Batching &amp; Flow Control</a></li>
+      <li><a href="{{ 'components/combinators/' | url }}">Stream Combinators</a></li>
+      <li><a href="{{ 'components/sinks/' | url }}">Sinks &amp; Terminals</a></li>
+      <li><a href="{{ 'components/extensions/' | url }}">Custom Sources &amp; Sinks</a></li>
+    </ul>
+  </div>
+
+  <div class="bento-card bento-card--cream">
+    <h3>Examples</h3>
+    <ul>
+      <li><a href="{{ 'examples/' | url }}">Examples Gallery</a></li>
+      <li><a href="{{ 'examples/api-enrichment/' | url }}">API Enrichment &amp; DLQ</a></li>
+      <li><a href="{{ 'examples/log-aggregation/' | url }}">Multi-Region Log Pipeline</a></li>
+      <li><a href="{{ 'examples/webhook-fanout/' | url }}">Alerts, FanOut &amp; ParEach</a></li>
+      <li><a href="{{ 'examples/reconciliation/' | url }}">Stream Reconciliation</a></li>
+    </ul>
+  </div>
+
+  <div class="bento-card bento-card--peach">
+    <h3>Reference</h3>
+    <ul>
+      <li><a href="{{ 'reference/api/' | url }}">Complete API Reference</a></li>
+      <li><a href="{{ 'reference/options/' | url }}">Options &amp; Defaults</a></li>
+      <li><a href="{{ 'reference/errors/' | url }}">Errors &amp; Cancellation</a></li>
+    </ul>
+  </div>
+</div>
+
 <script>
   (function () {
-    var tabs = document.querySelectorAll('.hero-code-tab');
-    var panels = document.querySelectorAll('.hero-code-panel');
+    var tabs = document.querySelectorAll('.ex-tab');
+    var panels = document.querySelectorAll('.ex-panel');
     tabs.forEach(function (tab) {
       tab.addEventListener('click', function () {
         tabs.forEach(function (t) {
@@ -485,7 +748,7 @@ _ = paired</code></pre>
         panels.forEach(function (p) { p.classList.remove('is-active'); });
         tab.classList.add('is-active');
         tab.setAttribute('aria-selected', 'true');
-        var target = document.getElementById(tab.getAttribute('data-panel'));
+        var target = document.getElementById(tab.getAttribute('data-ex'));
         if (target) target.classList.add('is-active');
       });
     });
@@ -502,111 +765,4 @@ _ = paired</code></pre>
     }
   })();
 </script>
-{% endblock %}
-
-{% block content %}
-<h2 class="automi-section-title">Toolkit Capabilities</h2>
-<p class="automi-section-lead">Every primitive lives in <code>github.com/vladimirvivien/automi</code> with compile-time type safety and predictable goroutine lifecycles.</p>
-
-<div class="cap-grid">
-  <a class="cap-card" href="{{ 'components/transforms/' | url }}">
-    <span class="cap-card__icon cap-card__icon--coral">
-      <svg viewBox="0 0 24 24"><path d="M9.4 16.6L4.8 12l4.6-4.6L8 6l-6 6 6 6 1.4-1.4zm5.2 0l4.6-4.6-4.6-4.6L16 6l6 6-6 6-1.4-1.4z"/></svg>
-    </span>
-    <h3>Compile-Time Type Safety</h3>
-    <p>Go 1.27 generic methods check type transitions across every chained stage without reflection or runtime type assertions.</p>
-  </a>
-
-  <a class="cap-card" href="{{ 'getting-started/execution-model/' | url }}">
-    <span class="cap-card__icon cap-card__icon--mint">
-      <svg viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-    </span>
-    <h3>Zero-Goroutine Sync Fusion</h3>
-    <p>Synchronous stages like <code>Filter</code>, <code>Map</code>, <code>TryMap</code>, and <code>FlatMap</code> fuse directly over <code>iter.Seq2</code> without extra channels.</p>
-  </a>
-
-  <a class="cap-card" href="{{ 'components/steps/' | url }}">
-    <span class="cap-card__icon cap-card__icon--amber">
-      <svg viewBox="0 0 24 24"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16l-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z"/></svg>
-    </span>
-    <h3>Composable Resilient Steps</h3>
-    <p>Compose fallible transforms with <code>Do</code>, <code>Then</code>, and <code>Chain</code> alongside exponential <code>Retry</code>, <code>CircuitBreaker</code>, and <code>OnError</code>.</p>
-  </a>
-
-  <a class="cap-card" href="{{ 'components/concurrency/' | url }}">
-    <span class="cap-card__icon cap-card__icon--mint">
-      <svg viewBox="0 0 24 24"><path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h16v2H4z"/></svg>
-    </span>
-    <h3>Bounded Worker Concurrency</h3>
-    <p>Scale stages with <code>ParMap</code> and <code>ParEach</code> under bounded channels, optional ordering windows, panic recovery, and a serial fast-path.</p>
-  </a>
-
-  <a class="cap-card" href="{{ 'components/flow-control/' | url }}">
-    <span class="cap-card__icon cap-card__icon--amber">
-      <svg viewBox="0 0 24 24"><path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"/></svg>
-    </span>
-    <h3>Batching &amp; Flow Control</h3>
-    <p>Control throughput and bursts with size-or-idle-wait <code>Batch</code>, ring-buffered overflow drops, token-bucket <code>RateLimit</code>, and <code>Debounce</code>.</p>
-  </a>
-
-  <a class="cap-card" href="{{ 'components/extensions/' | url }}">
-    <span class="cap-card__icon cap-card__icon--coral">
-      <svg viewBox="0 0 24 24"><path d="M17 7h-4v2h4c1.65 0 3 1.35 3 3s-1.35 3-3 3h-4v2h4c2.76 0 5-2.24 5-5s-2.24-5-5-5zm-6 8H7c-1.65 0-3-1.35-3-3s1.35-3 3-3h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-2zm-3-4h8v2H8z"/></svg>
-    </span>
-    <h3>Thin Source &amp; Sink Seams</h3>
-    <p>Adapt slices, channels, CSV, readers, Kafka consumers, NATS subjects, or gRPC streams cleanly via <code>FromFunc</code>, <code>Source[T]</code>, and <code>Sink[T]</code>.</p>
-  </a>
-</div>
-
-<div class="flow-banner">
-  <div class="flow-banner__media">
-    <img src="{{ 'automi-stream.png' | url }}" alt="Automi stream model showing source items flowing through a function stage into a sink">
-  </div>
-  <div class="flow-banner__copy">
-    <h2>Source &rarr; Stream &rarr; Sink</h2>
-    <p>A <code>Stream[T]</code> is an immutable blueprint. Asynchronous boundaries spawn goroutines only inside terminal execution and await complete teardown when upstream ends, an error arrives, or a loop exits early.</p>
-    <div class="flow-links">
-      <a href="{{ 'components/sources/' | url }}">Sources &amp; I/O &rarr;</a>
-      <a href="{{ 'components/steps/' | url }}">Steps &amp; Resilience &rarr;</a>
-      <a href="{{ 'components/combinators/' | url }}">Combinators &rarr;</a>
-      <a href="{{ 'components/sinks/' | url }}">Sinks &amp; Terminals &rarr;</a>
-    </div>
-  </div>
-</div>
-
-<h2 class="automi-section-title">Documentation Map</h2>
-<p class="automi-section-lead">Follow the guides in order or jump directly to the component contract you need.</p>
-
-<div class="track-grid">
-  <div class="track-card">
-    <h3>Getting Started</h3>
-    <ul>
-      <li><a href="{{ 'getting-started/' | url }}">Toolkit Overview</a></li>
-      <li><a href="{{ 'getting-started/installation/' | url }}">Installation (Go 1.27+)</a></li>
-      <li><a href="{{ 'getting-started/quickstart/' | url }}">End-to-End Quickstart</a></li>
-      <li><a href="{{ 'getting-started/execution-model/' | url }}">Execution Model &amp; Concurrency</a></li>
-    </ul>
-  </div>
-  <div class="track-card">
-    <h3>Components</h3>
-    <ul>
-      <li><a href="{{ 'components/sources/' | url }}">Sources &amp; I/O</a></li>
-      <li><a href="{{ 'components/transforms/' | url }}">Synchronous Transforms</a></li>
-      <li><a href="{{ 'components/steps/' | url }}">Steps &amp; Resilience</a></li>
-      <li><a href="{{ 'components/concurrency/' | url }}">Bounded Concurrency</a></li>
-      <li><a href="{{ 'components/flow-control/' | url }}">Batching &amp; Flow Control</a></li>
-      <li><a href="{{ 'components/combinators/' | url }}">Stream Combinators</a></li>
-      <li><a href="{{ 'components/sinks/' | url }}">Sinks &amp; Terminals</a></li>
-      <li><a href="{{ 'components/extensions/' | url }}">Custom Sources &amp; Sinks</a></li>
-    </ul>
-  </div>
-  <div class="track-card">
-    <h3>Reference</h3>
-    <ul>
-      <li><a href="{{ 'reference/api/' | url }}">Complete API Reference</a></li>
-      <li><a href="{{ 'reference/options/' | url }}">Options &amp; Defaults</a></li>
-      <li><a href="{{ 'reference/errors/' | url }}">Errors &amp; Cancellation Contracts</a></li>
-    </ul>
-  </div>
-</div>
 {% endblock %}

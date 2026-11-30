@@ -1,18 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Automi logo mark">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Automi logo">
   <defs>
-    <linearGradient id="automiDropGrad" x1="20%" y1="10%" x2="85%" y2="95%">
-      <stop offset="0%" stop-color="#F26B7A"/>
-      <stop offset="50%" stop-color="#E8554E"/>
-      <stop offset="100%" stop-color="#F58F3B"/>
+    <linearGradient id="automiMeadowDrop" x1="18%" y1="8%" x2="86%" y2="94%">
+      <stop offset="0%" stop-color="#0EA5E9"/>
+      <stop offset="52%" stop-color="#0D9F6E"/>
+      <stop offset="100%" stop-color="#057A55"/>
     </linearGradient>
-    <linearGradient id="automiHighlightGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#A7F3D0" stop-opacity="0.9"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.25"/>
+    <linearGradient id="automiDropGleam" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#FEF3C7" stop-opacity="0.25"/>
     </linearGradient>
   </defs>
-  <rect x="21" y="5" width="4" height="12" rx="2" fill="#0F9D8A"/>
-  <rect x="30" y="3" width="4" height="10" rx="2" fill="#E86F1A"/>
-  <rect x="39" y="5" width="4" height="12" rx="2" fill="#0F9D8A"/>
-  <path d="M32 14 C32 14 50 34 50 44.5 C50 54.5 41.9 61 32 61 C22.1 61 14 54.5 14 44.5 C14 34 32 14 32 14 Z" fill="url(#automiDropGrad)"/>
-  <path d="M23.5 34.5 C20.5 39 20 45.5 23 50.5" fill="none" stroke="url(#automiHighlightGrad)" stroke-width="3.2" stroke-linecap="round"/>
+  <rect x="20" y="5" width="4.5" height="11" rx="2.25" fill="#0EA5E9"/>
+  <rect x="29.75" y="2.5" width="4.5" height="10" rx="2.25" fill="#F59E0B"/>
+  <rect x="39.5" y="5" width="4.5" height="11" rx="2.25" fill="#0D9F6E"/>
+  <path d="M32 14.5 C32 14.5 50 34 50 44.5 C50 54.5 41.9 61 32 61 C22.1 61 14 54.5 14 44.5 C14 34 32 14.5 32 14.5 Z" fill="url(#automiMeadowDrop)" stroke="#152924" stroke-width="2"/>
+  <path d="M23.5 34.5 C20.5 39 20.2 45.2 23 50.2" fill="none" stroke="url(#automiDropGleam)" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="38.5" cy="46.5" r="3.2" fill="#F59E0B"/>
 </svg>
