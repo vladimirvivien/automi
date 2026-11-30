@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"time"
 )
@@ -11,7 +12,7 @@ import (
 // ErrCircuitOpen is returned when a CircuitBreaker-wrapped Step is open.
 var ErrCircuitOpen = errors.New("automi: circuit breaker open")
 
-// Step represents a fallible per-item transform that composes resilience policies.
+// Step represents a fallible per-item transform that composes resilience policies and sequential step chains.
 type Step[In, Out any] func(context.Context, In) (Out, error)
 
 // Do wraps a fallible function as a composable Step.
@@ -288,5 +289,77 @@ func (st Step[In, Out]) OnError(handler func(context.Context, In, error) error) 
 		}
 		var zero Out
 		return zero, ErrSkip
+	}
+}
+
+// Then chains next after st into a single composite Step, short-circuiting on any error or ErrSkip.
+func (st Step[In, Out]) Then[Next any](next func(context.Context, Out) (Next, error)) Step[In, Next] {
+	if st == nil || next == nil {
+		return func(context.Context, In) (Next, error) {
+			var zero Next
+			return zero, ErrNilFunc
+		}
+	}
+	return func(ctx context.Context, in In) (Next, error) {
+		ctx = normalizeCtx(ctx)
+		if cerr := ctx.Err(); cerr != nil {
+			var zero Next
+			return zero, cerr
+		}
+		mid, err := st(ctx, in)
+		if err != nil {
+			var zero Next
+			return zero, err
+		}
+		if cerr := ctx.Err(); cerr != nil {
+			var zero Next
+			return zero, cerr
+		}
+		return next(ctx, mid)
+	}
+}
+
+// Chain composes steps sequentially from left to right into a single Step,
+// short-circuiting on the first non-nil error or ErrSkip.
+func Chain[T any](steps ...Step[T, T]) Step[T, T] {
+	if len(steps) == 0 {
+		return func(ctx context.Context, in T) (T, error) {
+			if ctx != nil {
+				if cerr := ctx.Err(); cerr != nil {
+					var zero T
+					return zero, cerr
+				}
+			}
+			return in, nil
+		}
+	}
+	for _, st := range steps {
+		if st == nil {
+			return func(context.Context, T) (T, error) {
+				var zero T
+				return zero, ErrNilFunc
+			}
+		}
+	}
+	if len(steps) == 1 {
+		return steps[0]
+	}
+	cloned := slices.Clone(steps)
+	return func(ctx context.Context, in T) (T, error) {
+		ctx = normalizeCtx(ctx)
+		cur := in
+		for _, st := range cloned {
+			if cerr := ctx.Err(); cerr != nil {
+				var zero T
+				return zero, cerr
+			}
+			var err error
+			cur, err = st(ctx, cur)
+			if err != nil {
+				var zero T
+				return zero, err
+			}
+		}
+		return cur, nil
 	}
 }

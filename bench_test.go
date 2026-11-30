@@ -98,3 +98,60 @@ func BenchmarkBatchTimed(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkParMapSerialFastPath(b *testing.B) {
+	data := makeBenchData(10000)
+	ctx := b.Context()
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for b.Loop() {
+		err := automi.FromSlice(data).
+			ParMap(func(_ context.Context, n int) (int, error) {
+				return n * 3, nil
+			}, automi.Workers(1)).
+			Into(ctx, automi.Discard[int]())
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkParEach(b *testing.B) {
+	data := makeBenchData(1000)
+	ctx := b.Context()
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for b.Loop() {
+		err := automi.FromSlice(data).
+			ParEach(ctx, 4, func(_ context.Context, _ int) error {
+				return nil
+			})
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkStepThenChain(b *testing.B) {
+	data := makeBenchData(10000)
+	ctx := b.Context()
+	step := automi.Do(func(_ context.Context, n int) (int, error) {
+		return n + 1, nil
+	}).Then(automi.Chain(
+		automi.Do(func(_ context.Context, n int) (int, error) { return n * 2, nil }),
+		automi.Do(func(_ context.Context, n int) (int, error) { return n - 1, nil }),
+	))
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for b.Loop() {
+		err := automi.FromSlice(data).
+			ParMap(step, automi.Workers(1)).
+			Into(ctx, automi.Discard[int]())
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}

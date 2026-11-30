@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -287,6 +289,241 @@ func TestStepOnError(t *testing.T) {
 		_, err := automi.FromSlice([]int{1, 2}).TryMap(step).Collect(t.Context())
 		if !errors.Is(err, errHalt) {
 			t.Fatalf("Collect() err = %v, want errHalt", err)
+		}
+	})
+}
+
+func TestStepThen(t *testing.T) {
+	t.Run("chains heterogeneous steps across TryMap and ParMap", func(t *testing.T) {
+		var attempts atomic.Int32
+		parse := automi.Do(func(_ context.Context, raw string) (int, error) {
+			if raw == "retry-2" && attempts.Add(1) == 1 {
+				return 0, errors.New("transient")
+			}
+			return strconv.Atoi(strings.TrimPrefix(raw, "retry-"))
+		}).Retry(2, 0)
+
+		format := automi.Do(func(_ context.Context, n int) (string, error) {
+			if n < 0 {
+				return "", errors.New("negative")
+			}
+			return "v=" + strconv.Itoa(n*10), nil
+		}).OnError(func(_ context.Context, _ int, _ error) error {
+			return automi.ErrSkip
+		})
+
+		pipeline := parse.Then(format)
+		in := []string{"1", "retry-2", "-5", "3"}
+		want := []string{"v=10", "v=20", "v=30"}
+
+		gotTry, err := automi.FromSlice(in).TryMap(pipeline).Collect(t.Context())
+		if err != nil || !slices.Equal(gotTry, want) {
+			t.Fatalf("TryMap() = (%v, %v), want (%v, nil)", gotTry, err, want)
+		}
+
+		gotSerial, err := automi.FromSlice(in).ParMap(pipeline, automi.Workers(1)).Collect(t.Context())
+		if err != nil || !slices.Equal(gotSerial, want) {
+			t.Fatalf("ParMap(Workers(1)) = (%v, %v), want (%v, nil)", gotSerial, err, want)
+		}
+
+		gotPar, err := automi.FromSlice(in).ParMap(pipeline, automi.Workers(4), automi.Ordered()).Collect(t.Context())
+		if err != nil || !slices.Equal(gotPar, want) {
+			t.Fatalf("ParMap(Workers(4), Ordered()) = (%v, %v), want (%v, nil)", gotPar, err, want)
+		}
+	})
+
+	t.Run("short-circuits ErrSkip and error without calling next", func(t *testing.T) {
+		errStage1 := errors.New("stage1 fail")
+		var nextCalls atomic.Int32
+
+		first := automi.Do(func(_ context.Context, s string) (int, error) {
+			switch s {
+			case "skip":
+				return 0, automi.ErrSkip
+			case "boom":
+				return 0, errStage1
+			default:
+				return len(s), nil
+			}
+		})
+		combined := first.Then(func(_ context.Context, n int) (int, error) {
+			nextCalls.Add(1)
+			return n * 2, nil
+		})
+
+		if _, err := combined(t.Context(), "skip"); !errors.Is(err, automi.ErrSkip) {
+			t.Fatalf("err = %v, want ErrSkip", err)
+		}
+		if _, err := combined(t.Context(), "boom"); !errors.Is(err, errStage1) {
+			t.Fatalf("err = %v, want errStage1", err)
+		}
+		got, err := combined(t.Context(), "abcd")
+		if err != nil || got != 8 {
+			t.Fatalf("got = (%d, %v), want (8, nil)", got, err)
+		}
+		if nextCalls.Load() != 1 {
+			t.Fatalf("nextCalls = %d, want 1", nextCalls.Load())
+		}
+	})
+
+	t.Run("nil receiver or nil next returns ErrNilFunc", func(t *testing.T) {
+		var nilStep automi.Step[int, int]
+		s1 := nilStep.Then(func(_ context.Context, v int) (int, error) { return v, nil })
+		if _, err := s1(t.Context(), 1); !errors.Is(err, automi.ErrNilFunc) {
+			t.Fatalf("nil receiver err = %v, want ErrNilFunc", err)
+		}
+
+		s2 := automi.Do(func(_ context.Context, v int) (int, error) { return v, nil }).Then[int](nil)
+		if _, err := s2(t.Context(), 1); !errors.Is(err, automi.ErrNilFunc) {
+			t.Fatalf("nil next err = %v, want ErrNilFunc", err)
+		}
+	})
+
+	t.Run("stops before stages when context is canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		var stage2Called atomic.Bool
+
+		combined := automi.Do(func(_ context.Context, v int) (int, error) {
+			cancel()
+			return v + 1, nil
+		}).Then(func(_ context.Context, v int) (int, error) {
+			stage2Called.Store(true)
+			return v * 2, nil
+		})
+
+		if _, err := combined(ctx, 1); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if stage2Called.Load() {
+			t.Fatal("stage 2 invoked after context cancellation")
+		}
+	})
+}
+
+func TestStepChain(t *testing.T) {
+	t.Run("empty chain acts as identity and honors context", func(t *testing.T) {
+		id := automi.Chain[int]()
+		got, err := id(t.Context(), 42)
+		if err != nil || got != 42 {
+			t.Fatalf("id() = (%d, %v), want (42, nil)", got, err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, err := id(ctx, 42); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled err = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("single step executes directly", func(t *testing.T) {
+		c := automi.Chain(automi.Do(func(_ context.Context, v int) (int, error) {
+			return v * 3, nil
+		}))
+		got, err := c(t.Context(), 4)
+		if err != nil || got != 12 {
+			t.Fatalf("got = (%d, %v), want (12, nil)", got, err)
+		}
+	})
+
+	t.Run("composes steps left-to-right and infers plain functions", func(t *testing.T) {
+		addOne := func(_ context.Context, v int) (int, error) { return v + 1, nil }
+		mulTwo := automi.Do(func(_ context.Context, v int) (int, error) { return v * 2, nil })
+		subThree := func(_ context.Context, v int) (int, error) { return v - 3, nil }
+
+		c := automi.Chain(addOne, mulTwo, subThree)
+		got, err := c(t.Context(), 5)
+		if err != nil || got != 9 {
+			t.Fatalf("got = (%d, %v), want (9, nil)", got, err)
+		}
+
+		plainOnly := automi.Chain(addOne, subThree)
+		got2, err := plainOnly(t.Context(), 10)
+		if err != nil || got2 != 8 {
+			t.Fatalf("plainOnly = (%d, %v), want (8, nil)", got2, err)
+		}
+	})
+
+	t.Run("clones slice against post-construction mutation", func(t *testing.T) {
+		steps := []automi.Step[int, int]{
+			func(_ context.Context, v int) (int, error) { return v + 1, nil },
+			func(_ context.Context, v int) (int, error) { return v * 2, nil },
+		}
+		c := automi.Chain(steps...)
+		steps[0] = func(_ context.Context, _ int) (int, error) { return 999, nil }
+
+		got, err := c(t.Context(), 3)
+		if err != nil || got != 8 {
+			t.Fatalf("got = (%d, %v), want (8, nil)", got, err)
+		}
+	})
+
+	t.Run("nil step returns ErrNilFunc", func(t *testing.T) {
+		c := automi.Chain(
+			func(_ context.Context, v int) (int, error) { return v + 1, nil },
+			nil,
+		)
+		if _, err := c(t.Context(), 1); !errors.Is(err, automi.ErrNilFunc) {
+			t.Fatalf("err = %v, want ErrNilFunc", err)
+		}
+	})
+
+	t.Run("short-circuits on ErrSkip, error, and cancellation", func(t *testing.T) {
+		errFail := errors.New("step failed")
+		var tailCalls atomic.Int32
+		tail := func(_ context.Context, v int) (int, error) {
+			tailCalls.Add(1)
+			return v + 1, nil
+		}
+
+		skipChain := automi.Chain(
+			func(_ context.Context, _ int) (int, error) { return 0, automi.ErrSkip },
+			tail,
+		)
+		if _, err := skipChain(t.Context(), 1); !errors.Is(err, automi.ErrSkip) {
+			t.Fatalf("err = %v, want ErrSkip", err)
+		}
+
+		errChain := automi.Chain(
+			func(_ context.Context, _ int) (int, error) { return 0, errFail },
+			tail,
+		)
+		if _, err := errChain(t.Context(), 1); !errors.Is(err, errFail) {
+			t.Fatalf("err = %v, want errFail", err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancelChain := automi.Chain(
+			func(_ context.Context, v int) (int, error) {
+				cancel()
+				return v, nil
+			},
+			tail,
+		)
+		if _, err := cancelChain(ctx, 1); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+
+		if tailCalls.Load() != 0 {
+			t.Fatalf("tailCalls = %d, want 0", tailCalls.Load())
+		}
+	})
+
+	t.Run("executes concurrently via ParMap", func(t *testing.T) {
+		c := automi.Chain(
+			func(_ context.Context, v int) (int, error) { return v + 1, nil },
+			func(_ context.Context, v int) (int, error) { return v * 10, nil },
+		)
+		in := make([]int, 50)
+		want := make([]int, 50)
+		for i := range in {
+			in[i] = i
+			want[i] = (i + 1) * 10
+		}
+		got, err := automi.FromSlice(in).
+			ParMap(c, automi.Workers(4), automi.Ordered()).
+			Collect(t.Context())
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("ParMap(Chain) = (%v, %v), want (%v, nil)", got, err, want)
 		}
 	})
 }

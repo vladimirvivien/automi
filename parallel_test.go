@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -275,4 +276,371 @@ func TestParMapParentCancellation(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestParMapSerialFastPath(t *testing.T) {
+	t.Run("preserves order, skips ErrSkip, and works with Ordered", func(t *testing.T) {
+		for _, ordered := range []bool{false, true} {
+			opts := []automi.ParOption{automi.Workers(1)}
+			if ordered {
+				opts = append(opts, automi.Ordered())
+			}
+			var gotOrder []int
+			got, err := automi.FromSlice([]int{1, 2, 3, 4}).
+				ParMap(func(_ context.Context, v int) (int, error) {
+					gotOrder = append(gotOrder, v)
+					if v == 2 {
+						return 0, automi.ErrSkip
+					}
+					return v * 10, nil
+				}, opts...).
+				Collect(t.Context())
+			if err != nil {
+				t.Fatalf("ordered=%v Collect() err = %v", ordered, err)
+			}
+			if want := []int{10, 30, 40}; !slices.Equal(got, want) {
+				t.Fatalf("ordered=%v got = %v, want %v", ordered, got, want)
+			}
+			if wantOrder := []int{1, 2, 3, 4}; !slices.Equal(gotOrder, wantOrder) {
+				t.Fatalf("ordered=%v order = %v, want %v", ordered, gotOrder, wantOrder)
+			}
+		}
+	})
+
+	t.Run("recovers worker panic into error", func(t *testing.T) {
+		_, err := automi.FromSlice([]int{1, 2, 3}).
+			ParMap(func(_ context.Context, v int) (int, error) {
+				if v == 2 {
+					panic("serial kaboom")
+				}
+				return v, nil
+			}, automi.Workers(1)).
+			Collect(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "serial kaboom") {
+			t.Fatalf("err = %v, want panic message containing serial kaboom", err)
+		}
+	})
+
+	t.Run("stops upstream cleanly on Take", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			in := make(chan int)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			upstreamExited := make(chan struct{})
+			go func() {
+				defer close(upstreamExited)
+				for i := 0; ; i++ {
+					select {
+					case <-ctx.Done():
+						return
+					case in <- i:
+					}
+				}
+			}()
+
+			got, err := automi.FromChan(in).
+				ParMap(func(_ context.Context, v int) (int, error) {
+					return v + 1, nil
+				}, automi.Workers(1)).
+				Take(3).
+				Collect(ctx)
+			if err != nil {
+				t.Fatalf("Collect() err = %v", err)
+			}
+			if want := []int{1, 2, 3}; !slices.Equal(got, want) {
+				t.Fatalf("got = %v, want %v", got, want)
+			}
+			cancel()
+			<-upstreamExited
+		})
+	})
+
+	t.Run("propagates parent cancellation even when fn returns ErrSkip", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		_, err := automi.FromSlice([]int{1}).
+			ParMap(func(_ context.Context, _ int) (int, error) {
+				cancel()
+				return 0, automi.ErrSkip
+			}, automi.Workers(1)).
+			Collect(ctx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Collect() err = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("Workers(1) with BufferSize uses async buffered path", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			in := make(chan int)
+			releaseFirst := make(chan struct{})
+			var fed atomic.Int32
+
+			go func() {
+				defer close(in)
+				for i := range 5 {
+					in <- i
+					fed.Add(1)
+				}
+			}()
+
+			var got []int
+			var err error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				got, err = automi.FromChan(in).
+					ParMap(func(_ context.Context, v int) (int, error) {
+						if v == 0 {
+							<-releaseFirst
+						}
+						return v, nil
+					}, automi.Workers(1), automi.BufferSize(4)).
+					Collect(t.Context())
+			}()
+
+			synctest.Wait()
+			// Worker holds item 0 while jobs buffer holds items 1..4, so all 5 items feed before release.
+			if n := fed.Load(); n != 5 {
+				t.Fatalf("fed = %d while first item blocked, want 5", n)
+			}
+
+			close(releaseFirst)
+			<-done
+			if err != nil {
+				t.Fatalf("Collect() err = %v", err)
+			}
+			if want := []int{0, 1, 2, 3, 4}; !slices.Equal(got, want) {
+				t.Fatalf("got = %v, want %v", got, want)
+			}
+		})
+	})
+}
+
+func TestParEach(t *testing.T) {
+	t.Run("workers > 1 runs concurrently and ignores ErrSkip", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var active atomic.Int32
+			var maxActive atomic.Int32
+			bothEntered := make(chan struct{})
+
+			var mu sync.Mutex
+			var got []int
+
+			err := automi.FromSlice([]int{1, 2, 3, 4}).
+				ParEach(t.Context(), 2, func(ctx context.Context, v int) error {
+					cur := active.Add(1)
+					for {
+						prev := maxActive.Load()
+						if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+							break
+						}
+					}
+					if v <= 2 {
+						if cur == 2 {
+							close(bothEntered)
+						}
+						select {
+						case <-bothEntered:
+						case <-ctx.Done():
+							active.Add(-1)
+							return ctx.Err()
+						}
+					}
+					active.Add(-1)
+					if v == 3 {
+						return automi.ErrSkip
+					}
+					mu.Lock()
+					got = append(got, v*10)
+					mu.Unlock()
+					return nil
+				})
+			if err != nil {
+				t.Fatalf("ParEach() err = %v", err)
+			}
+			slices.Sort(got)
+			if want := []int{10, 20, 40}; !slices.Equal(got, want) {
+				t.Fatalf("got = %v, want %v", got, want)
+			}
+			if maxActive.Load() < 2 {
+				t.Fatalf("maxActive = %d, expected >= 2 concurrent workers", maxActive.Load())
+			}
+		})
+	})
+
+	t.Run("workers == 1 executes serially and recovers panic", func(t *testing.T) {
+		var got []int
+		err := automi.FromSlice([]int{1, 2, 3, 4}).
+			ParEach(t.Context(), 1, func(_ context.Context, v int) error {
+				if v == 2 {
+					return automi.ErrSkip
+				}
+				got = append(got, v)
+				return nil
+			})
+		if err != nil {
+			t.Fatalf("ParEach(1) err = %v", err)
+		}
+		if want := []int{1, 3, 4}; !slices.Equal(got, want) {
+			t.Fatalf("got = %v, want %v", got, want)
+		}
+
+		errPanic := automi.FromSlice([]int{1, 2}).
+			ParEach(t.Context(), 1, func(_ context.Context, v int) error {
+				if v == 2 {
+					panic("each serial panic")
+				}
+				return nil
+			})
+		if errPanic == nil || !strings.Contains(errPanic.Error(), "each serial panic") {
+			t.Fatalf("errPanic = %v, want panic message", errPanic)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		errCancel := automi.FromSlice([]int{1}).
+			ParEach(ctx, 1, func(_ context.Context, _ int) error {
+				cancel()
+				return automi.ErrSkip
+			})
+		if !errors.Is(errCancel, context.Canceled) {
+			t.Fatalf("errCancel = %v, want context.Canceled", errCancel)
+		}
+	})
+
+	t.Run("workers <= 0 defaults cleanly", func(t *testing.T) {
+		for _, w := range []int{0, -3} {
+			var sum atomic.Int32
+			err := automi.FromSlice([]int{1, 2, 3, 4}).
+				ParEach(t.Context(), w, func(_ context.Context, v int) error {
+					sum.Add(int32(v))
+					return nil
+				})
+			if err != nil || sum.Load() != 10 {
+				t.Fatalf("workers=%d ParEach() = (%v, sum=%d), want (nil, 10)", w, err, sum.Load())
+			}
+		}
+	})
+
+	t.Run("nil function returns ErrNilFunc", func(t *testing.T) {
+		err := automi.FromSlice([]int{1}).ParEach(t.Context(), 2, nil)
+		if !errors.Is(err, automi.ErrNilFunc) {
+			t.Fatalf("err = %v, want ErrNilFunc", err)
+		}
+	})
+
+	t.Run("worker error cancels siblings and awaits teardown", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			errWorker := errors.New("worker fail")
+			worker1Started := make(chan struct{})
+			worker1Exited := make(chan struct{})
+
+			err := automi.FromSlice([]int{1, 2}).
+				ParEach(t.Context(), 2, func(ctx context.Context, v int) error {
+					if v == 1 {
+						close(worker1Started)
+						<-ctx.Done()
+						close(worker1Exited)
+						return ctx.Err()
+					}
+					<-worker1Started
+					return errWorker
+				})
+			if !errors.Is(err, errWorker) {
+				t.Fatalf("ParEach() err = %v, want errWorker", err)
+			}
+			select {
+			case <-worker1Exited:
+			default:
+				t.Fatal("sibling worker had not exited when ParEach returned")
+			}
+		})
+	})
+
+	t.Run("worker panic cancels siblings and returns panic error", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			worker1Started := make(chan struct{})
+			worker1Exited := make(chan struct{})
+
+			err := automi.FromSlice([]int{1, 2}).
+				ParEach(t.Context(), 2, func(ctx context.Context, v int) error {
+					if v == 1 {
+						close(worker1Started)
+						<-ctx.Done()
+						close(worker1Exited)
+						return ctx.Err()
+					}
+					<-worker1Started
+					panic("each kaboom")
+				})
+			if err == nil || !strings.Contains(err.Error(), "each kaboom") {
+				t.Fatalf("ParEach() err = %v, want panic message", err)
+			}
+			select {
+			case <-worker1Exited:
+			default:
+				t.Fatal("sibling worker had not exited after panic")
+			}
+		})
+	})
+
+	t.Run("upstream error cancels siblings and returns upstream error", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			errUpstream := errors.New("upstream fail")
+			workerStarted := make(chan struct{})
+			workerExited := make(chan struct{})
+
+			src := automi.FromSeq2(func(yield func(int, error) bool) {
+				if !yield(1, nil) {
+					return
+				}
+				<-workerStarted
+				yield(0, errUpstream)
+			})
+
+			err := src.ParEach(t.Context(), 2, func(ctx context.Context, _ int) error {
+				close(workerStarted)
+				<-ctx.Done()
+				close(workerExited)
+				return automi.ErrSkip
+			})
+			if !errors.Is(err, errUpstream) {
+				t.Fatalf("ParEach() err = %v, want errUpstream", err)
+			}
+			select {
+			case <-workerExited:
+			default:
+				t.Fatal("worker had not exited when ParEach returned upstream error")
+			}
+		})
+	})
+
+	t.Run("parent cancellation propagates even when workers return ErrSkip", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			in := make(chan int)
+			go func() {
+				in <- 1
+				<-ctx.Done()
+			}()
+
+			var gotErr error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				gotErr = automi.FromChan(in).
+					ParEach(ctx, 2, func(c context.Context, _ int) error {
+						<-c.Done()
+						return automi.ErrSkip
+					})
+			}()
+
+			synctest.Wait()
+			cancel()
+			<-done
+
+			if !errors.Is(gotErr, context.Canceled) {
+				t.Fatalf("ParEach() err = %v, want context.Canceled", gotErr)
+			}
+		})
+	})
 }
