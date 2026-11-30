@@ -1,0 +1,104 @@
+site_name: Automi
+site_description: Lightweight, errgroup-style streaming toolkit for Go 1.27
+site_author: Vladimir Vivien
+site_url: https://vladimirvivien.github.io/automi/
+
+repo_name: vladimirvivien/automi
+repo_url: https://github.com/vladimirvivien/automi
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  custom_dir: docs/overrides
+  logo: assets/images/automi-wordmark.svg
+  favicon: assets/images/automi-logo-mark.svg
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.highlight
+    - search.share
+    - content.code.copy
+    - content.tabs.link
+    - content.action.edit
+    - toc.follow
+  font:
+    text: Plus Jakarta Sans
+    code: JetBrains Mono
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+      pygments_lang_class: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+
+extra_css:
+  - assets/stylesheets/extra.css
+
+nav:
+  - Home: index.md
+  - Getting Started:
+      - Overview: getting-started/index.md
+      - Installation: getting-started/installation.md
+      - Quickstart: getting-started/quickstart.md
+      - Execution Model: getting-started/execution-model.md
+  - Components:
+      - Overview: components/index.md
+      - Sources & I/O: components/sources.md
+      - Synchronous Transforms: components/transforms.md
+      - Steps & Resilience: components/steps.md
+      - Bounded Concurrency: components/concurrency.md
+      - Batching & Flow Control: components/flow-control.md
+      - Stream Combinators: components/combinators.md
+      - Sinks & Terminals: components/sinks.md
+      - Custom Sources & Sinks: components/extensions.md
+  - Reference:
+      - API Reference: reference/api.md
+      - Options & Defaults: reference/options.md
+      - Errors & Cancellation: reference/errors.md
+
+copyright: Copyright &copy; Vladimir Vivien. Released under the MIT License.
+
+extra:
+  generator: false
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/vladimirvivien/automi
