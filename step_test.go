@@ -79,7 +79,6 @@ func TestStepRetry(t *testing.T) {
 			{name: "ErrStop", err: automi.ErrStop},
 			{name: "ErrCircuitOpen", err: automi.ErrCircuitOpen},
 			{name: "context.Canceled", err: context.Canceled},
-			{name: "context.DeadlineExceeded", err: context.DeadlineExceeded},
 			{
 				name: "RetryIf false",
 				err:  errFatal,
@@ -106,6 +105,28 @@ func TestStepRetry(t *testing.T) {
 				}
 			})
 		}
+
+		t.Run("expired parent DeadlineExceeded skips retry", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+				defer cancel()
+
+				var calls int
+				step := automi.Do(func(ctx context.Context, _ int) (int, error) {
+					calls++
+					<-ctx.Done()
+					return 0, ctx.Err()
+				}).Retry(5, time.Second)
+
+				_, err := step(ctx, 1)
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+				}
+				if calls != 1 {
+					t.Fatalf("calls = %d, want 1", calls)
+				}
+			})
+		})
 	})
 
 	t.Run("cancels cleanly during backoff wait", func(t *testing.T) {
@@ -569,6 +590,224 @@ func TestStepChain(t *testing.T) {
 			Collect(t.Context())
 		if err != nil || !slices.Equal(got, want) {
 			t.Fatalf("ParMap(Chain) = (%v, %v), want (%v, nil)", got, err, want)
+		}
+	})
+}
+
+func TestStepTimeout(t *testing.T) {
+	t.Run("succeeds before timeout and fails on slow attempt", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			fast := automi.Do(func(ctx context.Context, v int) (int, error) {
+				time.Sleep(10 * time.Millisecond)
+				return v * 2, ctx.Err()
+			}).Timeout(50 * time.Millisecond)
+
+			got, err := fast(t.Context(), 7)
+			if err != nil || got != 14 {
+				t.Fatalf("fast = (%d, %v), want (14, nil)", got, err)
+			}
+
+			slow := automi.Do(func(ctx context.Context, v int) (int, error) {
+				<-ctx.Done()
+				return 0, ctx.Err()
+			}).Timeout(30 * time.Millisecond)
+
+			_, err = slow(t.Context(), 1)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("slow err = %v, want context.DeadlineExceeded", err)
+			}
+		})
+	})
+
+	t.Run("inner Timeout retries per attempt when parent ctx is active", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var attempts int
+			step := automi.Do(func(ctx context.Context, v int) (int, error) {
+				attempts++
+				if attempts < 3 {
+					<-ctx.Done()
+					return 0, ctx.Err()
+				}
+				return v * 10, nil
+			}).Timeout(50*time.Millisecond).Retry(3, 10*time.Millisecond)
+
+			got, err := step(t.Context(), 4)
+			if err != nil || got != 40 || attempts != 3 {
+				t.Fatalf("got=(%d, %v, attempts=%d), want (40, nil, 3)", got, err, attempts)
+			}
+		})
+	})
+
+	t.Run("outer Timeout enforces overall deadline across retries", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var attempts int
+			step := automi.Do(func(_ context.Context, _ int) (int, error) {
+				attempts++
+				return 0, errors.New("still failing")
+			}).Retry(5, 50*time.Millisecond).Timeout(80 * time.Millisecond)
+
+			_, err := step(t.Context(), 1)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+			}
+			// Attempt 1 at t=0, backoff 50ms -> Attempt 2 at t=50ms, second backoff 100ms hits 80ms outer deadline.
+			if attempts != 2 {
+				t.Fatalf("attempts = %d, want 2", attempts)
+			}
+		})
+	})
+
+	t.Run("per-attempt Timeout counts toward CircuitBreaker while parent cancel does not", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			step := automi.Do(func(ctx context.Context, _ int) (int, error) {
+				<-ctx.Done()
+				return 0, ctx.Err()
+			}).Timeout(25*time.Millisecond).CircuitBreaker(2, time.Second)
+
+			for range 2 {
+				if _, err := step(t.Context(), 1); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+				}
+			}
+			if _, err := step(t.Context(), 1); !errors.Is(err, automi.ErrCircuitOpen) {
+				t.Fatalf("after threshold err = %v, want ErrCircuitOpen", err)
+			}
+		})
+	})
+
+	t.Run("non-positive duration is no-op and nil receiver returns ErrNilFunc", func(t *testing.T) {
+		base := automi.Do(func(_ context.Context, v int) (int, error) { return v + 1, nil })
+		got, err := base.Timeout(0)(t.Context(), 5)
+		if err != nil || got != 6 {
+			t.Fatalf("Timeout(0) = (%d, %v), want (6, nil)", got, err)
+		}
+
+		var nilStep automi.Step[int, int]
+		if _, err := nilStep.Timeout(time.Second)(t.Context(), 1); !errors.Is(err, automi.ErrNilFunc) {
+			t.Fatalf("nil receiver err = %v, want ErrNilFunc", err)
+		}
+	})
+}
+
+func TestStepRecover(t *testing.T) {
+	errFail := errors.New("lookup failed")
+	errEscalate := errors.New("escalated")
+
+	t.Run("returns fallback, escalates error, or returns sentinel", func(t *testing.T) {
+		step := automi.Do(func(_ context.Context, key string) (string, error) {
+			switch key {
+			case "ok":
+				return "live", nil
+			case "skip":
+				return "", automi.ErrSkip
+			case "stop":
+				return "", automi.ErrStop
+			default:
+				return "", errFail
+			}
+		}).Recover(func(_ context.Context, key string, _ error) (string, error) {
+			switch key {
+			case "fallback":
+				return "cached", nil
+			case "drop":
+				return "", automi.ErrSkip
+			case "halt":
+				return "", automi.ErrStop
+			default:
+				return "", errEscalate
+			}
+		})
+
+		got, err := automi.FromSlice([]string{"ok", "skip", "fallback", "drop", "halt", "fail"}).
+			TryMap(step).
+			Collect(t.Context())
+		if err != nil || !slices.Equal(got, []string{"live", "cached"}) {
+			t.Fatalf("Collect() = (%v, %v), want ([live cached], nil)", got, err)
+		}
+
+		if _, err := step(t.Context(), "fail"); !errors.Is(err, errEscalate) {
+			t.Fatalf("escalate err = %v, want errEscalate", err)
+		}
+	})
+
+	t.Run("handles nil handler and nil receiver", func(t *testing.T) {
+		step := automi.Do(func(_ context.Context, _ int) (int, error) {
+			return 0, errFail
+		}).Recover(nil)
+		if _, err := step(t.Context(), 1); !errors.Is(err, errFail) {
+			t.Fatalf("nil handler err = %v, want errFail", err)
+		}
+
+		var nilStep automi.Step[int, int]
+		if _, err := nilStep.Recover(func(_ context.Context, _ int, _ error) (int, error) {
+			return 1, nil
+		})(t.Context(), 1); !errors.Is(err, automi.ErrNilFunc) {
+			t.Fatalf("nil receiver err = %v, want ErrNilFunc", err)
+		}
+	})
+}
+
+func TestStepDoErrAndRun(t *testing.T) {
+	t.Run("adapts Step with Retry and OnError for Each and ParEach", func(t *testing.T) {
+		var attempts atomic.Int32
+		var mu sync.Mutex
+		var delivered []int
+		var skipped []int
+
+		sideEffect := automi.DoErr(func(_ context.Context, v int) error {
+			if v == 2 && attempts.Add(1) == 1 {
+				return errors.New("transient sink err")
+			}
+			if v == 3 {
+				return errors.New("permanent err")
+			}
+			mu.Lock()
+			delivered = append(delivered, v)
+			mu.Unlock()
+			return nil
+		}).
+			Retry(2, 0).
+			OnError(func(_ context.Context, v int, _ error) error {
+				mu.Lock()
+				skipped = append(skipped, v)
+				mu.Unlock()
+				return automi.ErrSkip
+			})
+
+		if err := automi.FromSlice([]int{1, 2, 3, 4}).ParEach(t.Context(), 2, sideEffect.Run); err != nil {
+			t.Fatalf("ParEach() err = %v", err)
+		}
+		slices.Sort(delivered)
+		if want := []int{1, 2, 4}; !slices.Equal(delivered, want) {
+			t.Fatalf("delivered = %v, want %v", delivered, want)
+		}
+		if want := []int{3}; !slices.Equal(skipped, want) {
+			t.Fatalf("skipped = %v, want %v", skipped, want)
+		}
+
+		var eachSeen []int
+		eachStep := automi.DoErr(func(_ context.Context, v int) error {
+			if v == 2 {
+				return automi.ErrStop
+			}
+			eachSeen = append(eachSeen, v)
+			return nil
+		})
+		if err := automi.FromSlice([]int{1, 2, 3}).Each(t.Context(), eachStep.Run); err != nil {
+			t.Fatalf("Each() err = %v", err)
+		}
+		if !slices.Equal(eachSeen, []int{1}) {
+			t.Fatalf("eachSeen = %v, want [1]", eachSeen)
+		}
+	})
+
+	t.Run("nil fn and nil receiver return ErrNilFunc", func(t *testing.T) {
+		if _, err := automi.DoErr[int](nil)(t.Context(), 1); !errors.Is(err, automi.ErrNilFunc) {
+			t.Fatalf("DoErr(nil) err = %v, want ErrNilFunc", err)
+		}
+		var nilStep automi.Step[int, int]
+		if err := nilStep.Run(t.Context(), 1); !errors.Is(err, automi.ErrNilFunc) {
+			t.Fatalf("nil Run err = %v, want ErrNilFunc", err)
 		}
 	})
 }

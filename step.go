@@ -26,6 +26,27 @@ func Do[In, Out any](fn func(context.Context, In) (Out, error)) Step[In, Out] {
 	return fn
 }
 
+// DoErr wraps a side-effect callback into a composable Step.
+func DoErr[T any](fn func(context.Context, T) error) Step[T, struct{}] {
+	if fn == nil {
+		return func(context.Context, T) (struct{}, error) {
+			return struct{}{}, ErrNilFunc
+		}
+	}
+	return func(ctx context.Context, in T) (struct{}, error) {
+		return struct{}{}, fn(ctx, in)
+	}
+}
+
+// Run executes the step and discards its output value, adapting Step for Each, ParEach, and ToFunc.
+func (st Step[In, Out]) Run(ctx context.Context, in In) error {
+	if st == nil {
+		return ErrNilFunc
+	}
+	_, err := st(ctx, in)
+	return err
+}
+
 type retryConfig struct {
 	jitter     float64
 	maxDelay   time.Duration
@@ -68,12 +89,16 @@ func RetryIf(pred func(error) bool) RetryOption {
 	}
 }
 
-func isRetryable(err error, pred func(error) bool) bool {
+func isRetryable(ctx context.Context, err error, pred func(error) bool) bool {
 	if errors.Is(err, ErrSkip) ||
 		errors.Is(err, ErrStop) ||
-		errors.Is(err, ErrCircuitOpen) ||
-		errors.Is(err, context.Canceled) ||
-		errors.Is(err, context.DeadlineExceeded) {
+		errors.Is(err, ErrCircuitOpen) {
+		return false
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
 		return false
 	}
 	if pred != nil {
@@ -120,6 +145,7 @@ func (st Step[In, Out]) Retry(attempts int, initialBackoff time.Duration, opts .
 			var zero Out
 			return zero, ErrNilFunc
 		}
+		ctx = normalizeCtx(ctx)
 		delay := initialBackoff
 		var lastErr error
 		var timer *time.Timer
@@ -141,7 +167,7 @@ func (st Step[In, Out]) Retry(attempts int, initialBackoff time.Duration, opts .
 			}
 			lastErr = err
 
-			if attempt == attempts || !isRetryable(err, cfg.retryIf) {
+			if attempt == attempts || !isRetryable(ctx, err, cfg.retryIf) {
 				var zero Out
 				return zero, err
 			}
@@ -290,6 +316,46 @@ func (st Step[In, Out]) OnError(handler func(context.Context, In, error) error) 
 		}
 		var zero Out
 		return zero, ErrSkip
+	}
+}
+
+// Timeout bounds each execution of st with a child context deadline of d.
+// Values <= 0 return st unchanged.
+func (st Step[In, Out]) Timeout(d time.Duration) Step[In, Out] {
+	if st == nil {
+		return func(context.Context, In) (Out, error) {
+			var zero Out
+			return zero, ErrNilFunc
+		}
+	}
+	if d <= 0 {
+		return st
+	}
+	return func(ctx context.Context, in In) (Out, error) {
+		ctx = normalizeCtx(ctx)
+		if cerr := ctx.Err(); cerr != nil {
+			var zero Out
+			return zero, cerr
+		}
+		tctx, cancel := context.WithTimeout(ctx, d)
+		defer cancel()
+		return st(tctx, in)
+	}
+}
+
+// Recover intercepts non-skip, non-stop errors returned by st and invokes fn
+// to supply a fallback output value, return ErrSkip or ErrStop, or propagate an error.
+func (st Step[In, Out]) Recover(fn func(context.Context, In, error) (Out, error)) Step[In, Out] {
+	return func(ctx context.Context, in In) (Out, error) {
+		if st == nil {
+			var zero Out
+			return zero, ErrNilFunc
+		}
+		out, err := st(ctx, in)
+		if err == nil || errors.Is(err, ErrSkip) || errors.Is(err, ErrStop) || fn == nil {
+			return out, err
+		}
+		return fn(ctx, in, err)
 	}
 }
 
