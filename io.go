@@ -97,14 +97,40 @@ func FromCSV(r io.Reader, opts ...CSVOption) Stream[[]string] {
 	}}
 }
 
+type linesConfig struct {
+	maxLineSize int
+}
+
+// LinesOption configures FromLines scanning behavior.
+type LinesOption func(*linesConfig)
+
+// MaxLineSize sets the maximum line length in bytes accepted by FromLines.
+// Values <= 0 are ignored, preserving bufio.Scanner's default limit.
+func MaxLineSize(n int) LinesOption {
+	return func(c *linesConfig) {
+		if n > 0 {
+			c.maxLineSize = n
+		}
+	}
+}
+
 // FromLines streams text lines from r using bufio.Scanner.
-func FromLines(r io.Reader) Stream[string] {
+func FromLines(r io.Reader, opts ...LinesOption) Stream[string] {
 	if r == nil {
 		return errStream[string](ErrNilReader)
+	}
+	var cfg linesConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
 	}
 	return Stream[string]{seq: func(ctx context.Context) iter.Seq2[string, error] {
 		return func(yield func(string, error) bool) {
 			sc := bufio.NewScanner(r)
+			if cfg.maxLineSize > 0 {
+				sc.Buffer(make([]byte, min(4096, cfg.maxLineSize)), cfg.maxLineSize)
+			}
 			for sc.Scan() {
 				if cerr := ctx.Err(); cerr != nil {
 					yield("", cerr)

@@ -57,6 +57,30 @@ func (s Stream[T]) Take(n int) Stream[T] {
 	}}
 }
 
+// TakeWhile emits elements while pred returns true and stops upstream cleanly on the first false result.
+func (s Stream[T]) TakeWhile(pred func(T) bool) Stream[T] {
+	if pred == nil {
+		return errStream[T](ErrNilFunc)
+	}
+	return Stream[T]{seq: func(ctx context.Context) iter.Seq2[T, error] {
+		return func(yield func(T, error) bool) {
+			for v, err := range s.iter(ctx) {
+				if err != nil {
+					var zero T
+					yield(zero, err)
+					return
+				}
+				if !pred(v) {
+					return
+				}
+				if !yield(v, nil) {
+					return
+				}
+			}
+		}
+	}}
+}
+
 // Drop returns a Stream that skips the first n elements.
 func (s Stream[T]) Drop(n int) Stream[T] {
 	if n <= 0 {
@@ -75,6 +99,62 @@ func (s Stream[T]) Drop(n int) Stream[T] {
 					skipped++
 					continue
 				}
+				if !yield(v, nil) {
+					return
+				}
+			}
+		}
+	}}
+}
+
+// DropWhile skips leading elements while pred returns true, then emits all remaining elements.
+func (s Stream[T]) DropWhile(pred func(T) bool) Stream[T] {
+	if pred == nil {
+		return errStream[T](ErrNilFunc)
+	}
+	return Stream[T]{seq: func(ctx context.Context) iter.Seq2[T, error] {
+		return func(yield func(T, error) bool) {
+			dropping := true
+			for v, err := range s.iter(ctx) {
+				if err != nil {
+					var zero T
+					yield(zero, err)
+					return
+				}
+				if dropping {
+					if pred(v) {
+						continue
+					}
+					dropping = false
+				}
+				if !yield(v, nil) {
+					return
+				}
+			}
+		}
+	}}
+}
+
+// Dedup omits consecutive duplicate elements where eq(prev, curr) returns true.
+func (s Stream[T]) Dedup(eq func(a, b T) bool) Stream[T] {
+	if eq == nil {
+		return errStream[T](ErrNilFunc)
+	}
+	return Stream[T]{seq: func(ctx context.Context) iter.Seq2[T, error] {
+		return func(yield func(T, error) bool) {
+			var prev T
+			hasPrev := false
+			for v, err := range s.iter(ctx) {
+				if err != nil {
+					var zero T
+					yield(zero, err)
+					return
+				}
+				if hasPrev && eq(prev, v) {
+					continue
+				}
+				prev = v
+				hasPrev = true
 				if !yield(v, nil) {
 					return
 				}
@@ -126,8 +206,31 @@ func (s Stream[T]) Map[U any](fn func(T) U) Stream[U] {
 	}}
 }
 
+// Scan yields the running accumulated value for each element starting from init.
+func (s Stream[T]) Scan[U any](init U, fn func(U, T) U) Stream[U] {
+	if fn == nil {
+		return errStream[U](ErrNilFunc)
+	}
+	return Stream[U]{seq: func(ctx context.Context) iter.Seq2[U, error] {
+		return func(yield func(U, error) bool) {
+			acc := init
+			for v, err := range s.iter(ctx) {
+				if err != nil {
+					var zero U
+					yield(zero, err)
+					return
+				}
+				acc = fn(acc, v)
+				if !yield(acc, nil) {
+					return
+				}
+			}
+		}
+	}}
+}
+
 // TryMap transforms each element using a context-aware fallible function.
-// Returning ErrSkip drops the item; any other error halts the stream.
+// Returning ErrSkip drops the item; returning ErrStop ends the stream cleanly; any other error halts the stream.
 func (s Stream[T]) TryMap[U any](fn func(context.Context, T) (U, error)) Stream[U] {
 	if fn == nil {
 		return errStream[U](ErrNilFunc)
@@ -185,6 +288,55 @@ func (s Stream[T]) FlatMap[U any](fn func(T) iter.Seq[U]) Stream[U] {
 					}
 					if !yield(item, nil) {
 						// Return directly so neither inner nor outer loop calls yield after false.
+						return
+					}
+				}
+			}
+		}
+	}}
+}
+
+// TryFlatMap lazily expands each element using a context-aware, error-returning iterator.
+// Items paired with ErrSkip are dropped; ErrStop ends the stream cleanly; any other error halts iteration.
+func (s Stream[T]) TryFlatMap[U any](fn func(context.Context, T) iter.Seq2[U, error]) Stream[U] {
+	if fn == nil {
+		return errStream[U](ErrNilFunc)
+	}
+	return Stream[U]{seq: func(ctx context.Context) iter.Seq2[U, error] {
+		return func(yield func(U, error) bool) {
+			for v, err := range s.iter(ctx) {
+				if err != nil {
+					var zero U
+					yield(zero, err)
+					return
+				}
+				if cerr := ctx.Err(); cerr != nil {
+					var zero U
+					yield(zero, cerr)
+					return
+				}
+				sub := fn(ctx, v)
+				if sub == nil {
+					continue
+				}
+				for item, serr := range sub {
+					if serr != nil {
+						if errors.Is(serr, ErrSkip) {
+							continue
+						}
+						if errors.Is(serr, ErrStop) {
+							return
+						}
+						var zero U
+						yield(zero, serr)
+						return
+					}
+					if cerr := ctx.Err(); cerr != nil {
+						var zero U
+						yield(zero, cerr)
+						return
+					}
+					if !yield(item, nil) {
 						return
 					}
 				}

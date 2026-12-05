@@ -2,6 +2,7 @@ package automi_test
 
 import (
 	"context"
+	"iter"
 	"testing"
 	"time"
 
@@ -149,6 +150,64 @@ func BenchmarkStepThenChain(b *testing.B) {
 	for b.Loop() {
 		err := automi.FromSlice(data).
 			ParMap(step, automi.Workers(1)).
+			Into(ctx, automi.Discard[int]())
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkScan(b *testing.B) {
+	data := makeBenchData(10000)
+	ctx := b.Context()
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for b.Loop() {
+		err := automi.FromSlice(data).
+			Scan(0, func(acc, v int) int { return acc + v }).
+			Into(ctx, automi.Discard[int]())
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkTryFlatMap(b *testing.B) {
+	data := makeBenchData(1000)
+	ctx := b.Context()
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for b.Loop() {
+		err := automi.FromSlice(data).
+			TryFlatMap(func(_ context.Context, n int) iter.Seq2[int, error] {
+				return func(yield func(int, error) bool) {
+					if !yield(n, nil) {
+						return
+					}
+					yield(n+1, nil)
+				}
+			}).
+			Into(ctx, automi.Discard[int]())
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkDedup(b *testing.B) {
+	data := makeBenchData(10000)
+	for i := range data {
+		data[i] /= 2
+	}
+	ctx := b.Context()
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for b.Loop() {
+		err := automi.FromSlice(data).
+			Dedup(func(a, b int) bool { return a == b }).
 			Into(ctx, automi.Discard[int]())
 		if err != nil {
 			b.Fatal(err)

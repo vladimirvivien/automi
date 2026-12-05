@@ -456,3 +456,270 @@ func TestErrStop(t *testing.T) {
 		})
 	})
 }
+
+func TestTryFlatMap(t *testing.T) {
+	errPage := errors.New("page error")
+
+	t.Run("expands lazily, handles nil, ErrSkip, ErrStop, and errors", func(t *testing.T) {
+		got, err := automi.FromSlice([]int{0, 1, 2, 3}).
+			TryFlatMap(func(_ context.Context, n int) iter.Seq2[int, error] {
+				if n == 0 {
+					return nil
+				}
+				return func(yield func(int, error) bool) {
+					if !yield(n*10, nil) {
+						return
+					}
+					if n == 1 {
+						if !yield(0, automi.ErrSkip) {
+							return
+						}
+					}
+					if n == 2 {
+						yield(0, automi.ErrStop)
+						return
+					}
+					yield(n*10+1, nil)
+				}
+			}).
+			Collect(t.Context())
+		if err != nil {
+			t.Fatalf("Collect() err = %v, want nil", err)
+		}
+		if want := []int{10, 11, 20}; !slices.Equal(got, want) {
+			t.Fatalf("got = %v, want %v", got, want)
+		}
+
+		_, err = automi.FromSlice([]int{1, 2}).
+			TryFlatMap(func(_ context.Context, n int) iter.Seq2[int, error] {
+				return func(yield func(int, error) bool) {
+					if n == 2 {
+						yield(0, errPage)
+						return
+					}
+					yield(n, nil)
+				}
+			}).
+			Collect(t.Context())
+		if !errors.Is(err, errPage) {
+			t.Fatalf("err = %v, want errPage", err)
+		}
+	})
+
+	t.Run("stops early on Take and respects nil fn and canceled context", func(t *testing.T) {
+		pulled := 0
+		got, err := automi.FromSlice([]int{1, 2, 3}).
+			TryFlatMap(func(_ context.Context, n int) iter.Seq2[int, error] {
+				pulled++
+				return func(yield func(int, error) bool) {
+					if !yield(n, nil) {
+						return
+					}
+					yield(n*10, nil)
+				}
+			}).
+			Take(3).
+			Collect(t.Context())
+		if err != nil || pulled != 2 || !slices.Equal(got, []int{1, 10, 2}) {
+			t.Fatalf("Take(3) = (%v, pulled=%d, err=%v), want ([1 10 2], 2, nil)", got, pulled, err)
+		}
+
+		if _, err := automi.FromSlice([]int{1}).TryFlatMap[int](nil).Collect(t.Context()); !errors.Is(err, automi.ErrNilFunc) {
+			t.Fatalf("nil fn err = %v, want ErrNilFunc", err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		_, err = automi.FromSlice([]int{1, 2}).
+			TryFlatMap(func(_ context.Context, n int) iter.Seq2[int, error] {
+				return func(yield func(int, error) bool) {
+					if yield(n, nil) {
+						cancel()
+						yield(n+1, nil)
+					}
+				}
+			}).
+			Collect(ctx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled err = %v, want context.Canceled", err)
+		}
+	})
+}
+
+func TestScanTakeWhileDropWhileDedup(t *testing.T) {
+	t.Run("Scan accumulates across types and resets on cold reuse", func(t *testing.T) {
+		s := automi.FromSlice([]int{2, 3, 5}).
+			Scan("", func(acc string, n int) string {
+				if acc == "" {
+					return strconv.Itoa(n)
+				}
+				return acc + "+" + strconv.Itoa(n)
+			})
+
+		first, err := s.Collect(t.Context())
+		if err != nil {
+			t.Fatalf("first Collect() err = %v", err)
+		}
+		second, err := s.Collect(t.Context())
+		if err != nil {
+			t.Fatalf("second Collect() err = %v", err)
+		}
+		want := []string{"2", "2+3", "2+3+5"}
+		if !slices.Equal(first, want) || !slices.Equal(second, want) {
+			t.Fatalf("Scan = (%v, %v), want %v", first, second, want)
+		}
+
+		empty, err := automi.FromSlice([]int(nil)).Scan(10, func(a, b int) int { return a + b }).Collect(t.Context())
+		if err != nil || len(empty) != 0 {
+			t.Fatalf("empty Scan = (%v, %v), want ([], nil)", empty, err)
+		}
+
+		if _, err := automi.FromSlice([]int{1}).Scan[int](0, nil).Collect(t.Context()); !errors.Is(err, automi.ErrNilFunc) {
+			t.Fatalf("nil fn err = %v, want ErrNilFunc", err)
+		}
+	})
+
+	t.Run("TakeWhile stops cleanly and cancels upstream channel", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			in := make(chan int)
+			upstreamDone := make(chan struct{})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			go func() {
+				defer close(upstreamDone)
+				for i := 1; ; i++ {
+					select {
+					case in <- i:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}()
+
+			got, err := automi.FromChan(in).
+				TakeWhile(func(v int) bool { return v < 4 }).
+				Collect(ctx)
+			if err != nil {
+				t.Fatalf("Collect() err = %v", err)
+			}
+			if want := []int{1, 2, 3}; !slices.Equal(got, want) {
+				t.Fatalf("got = %v, want %v", got, want)
+			}
+			cancel()
+			<-upstreamDone
+		})
+
+		if _, err := automi.FromSlice([]int{1}).TakeWhile(nil).Collect(t.Context()); !errors.Is(err, automi.ErrNilFunc) {
+			t.Fatalf("nil pred err = %v, want ErrNilFunc", err)
+		}
+	})
+
+	t.Run("DropWhile skips only leading prefix and stays reusable", func(t *testing.T) {
+		predCalls := 0
+		s := automi.FromSlice([]int{1, 2, 5, 1, 2}).
+			DropWhile(func(v int) bool {
+				predCalls++
+				return v < 3
+			})
+
+		got1, err := s.Collect(t.Context())
+		if err != nil || predCalls != 3 || !slices.Equal(got1, []int{5, 1, 2}) {
+			t.Fatalf("got1 = (%v, predCalls=%d, err=%v)", got1, predCalls, err)
+		}
+		got2, err := s.Collect(t.Context())
+		if err != nil || !slices.Equal(got2, []int{5, 1, 2}) {
+			t.Fatalf("got2 = (%v, err=%v), want ([5 1 2], nil)", got2, err)
+		}
+
+		if _, err := automi.FromSlice([]int{1}).DropWhile(nil).Collect(t.Context()); !errors.Is(err, automi.ErrNilFunc) {
+			t.Fatalf("nil pred err = %v, want ErrNilFunc", err)
+		}
+	})
+
+	t.Run("Dedup removes adjacent duplicates only and stays reusable", func(t *testing.T) {
+		s := automi.FromSlice([]int{1, 1, 2, 2, 2, 1, 3, 3}).
+			Dedup(func(a, b int) bool { return a == b })
+
+		got1, err := s.Collect(t.Context())
+		if err != nil || !slices.Equal(got1, []int{1, 2, 1, 3}) {
+			t.Fatalf("got1 = (%v, err=%v), want ([1 2 1 3], nil)", got1, err)
+		}
+		got2, err := s.Collect(t.Context())
+		if err != nil || !slices.Equal(got2, []int{1, 2, 1, 3}) {
+			t.Fatalf("got2 = (%v, err=%v), want ([1 2 1 3], nil)", got2, err)
+		}
+
+		if _, err := automi.FromSlice([]int{1}).Dedup(nil).Collect(t.Context()); !errors.Is(err, automi.ErrNilFunc) {
+			t.Fatalf("nil eq err = %v, want ErrNilFunc", err)
+		}
+	})
+}
+
+func TestFirstAndCountTerminals(t *testing.T) {
+	errBoom := errors.New("boom")
+
+	t.Run("First returns first item, false on empty, error on failure, and cancels async upstream", func(t *testing.T) {
+		v, ok, err := automi.FromSlice([]string{"a", "b"}).First(t.Context())
+		if err != nil || !ok || v != "a" {
+			t.Fatalf("First() = (%q, %v, %v), want (\"a\", true, nil)", v, ok, err)
+		}
+
+		v, ok, err = automi.FromSlice([]string(nil)).First(t.Context())
+		if err != nil || ok || v != "" {
+			t.Fatalf("empty First() = (%q, %v, %v), want (\"\", false, nil)", v, ok, err)
+		}
+
+		_, ok, err = automi.FromFunc(func(context.Context) (int, error) {
+			return 0, errBoom
+		}).First(t.Context())
+		if ok || !errors.Is(err, errBoom) {
+			t.Fatalf("err First() = (%v, %v), want (false, errBoom)", ok, err)
+		}
+
+		synctest.Test(t, func(t *testing.T) {
+			in := make(chan int)
+			upstreamDone := make(chan struct{})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			go func() {
+				defer close(upstreamDone)
+				for i := 10; ; i++ {
+					select {
+					case in <- i:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}()
+
+			got, ok, err := automi.FromChan(in).Buffer(4).First(ctx)
+			if err != nil || !ok || got != 10 {
+				t.Fatalf("async First() = (%d, %v, %v), want (10, true, nil)", got, ok, err)
+			}
+			cancel()
+			<-upstreamDone
+		})
+	})
+
+	t.Run("Count counts items and surfaces errors", func(t *testing.T) {
+		n, err := automi.FromSlice([]int{1, 2, 3, 4}).
+			Filter(func(v int) bool { return v%2 == 0 }).
+			Count(t.Context())
+		if err != nil || n != 2 {
+			t.Fatalf("Count() = (%d, %v), want (2, nil)", n, err)
+		}
+
+		n, err = automi.FromSlice([]int(nil)).Count(t.Context())
+		if err != nil || n != 0 {
+			t.Fatalf("empty Count() = (%d, %v), want (0, nil)", n, err)
+		}
+
+		_, err = automi.FromFunc(func(context.Context) (int, error) {
+			return 0, errBoom
+		}).Count(t.Context())
+		if !errors.Is(err, errBoom) {
+			t.Fatalf("err Count() = %v, want errBoom", err)
+		}
+	})
+}

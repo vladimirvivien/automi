@@ -1,6 +1,7 @@
 package automi_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -85,6 +86,31 @@ func TestFromLines(t *testing.T) {
 	if _, err := automi.FromLines(nil).Collect(t.Context()); !errors.Is(err, automi.ErrNilReader) {
 		t.Fatalf("FromLines(nil) err = %v, want ErrNilReader", err)
 	}
+
+	t.Run("MaxLineSize lifts default 64KiB cap and enforces smaller limits", func(t *testing.T) {
+		longLine := strings.Repeat("a", 80*1024)
+		got, err := automi.FromLines(strings.NewReader(longLine+"\nshort\n"), automi.MaxLineSize(128*1024)).
+			Collect(t.Context())
+		if err != nil {
+			t.Fatalf("FromLines(MaxLineSize(128KiB)) err = %v", err)
+		}
+		if len(got) != 2 || len(got[0]) != len(longLine) || got[1] != "short" {
+			t.Fatalf("unexpected lines read: len=%d firstLen=%d", len(got), len(got[0]))
+		}
+
+		_, err = automi.FromLines(strings.NewReader(strings.Repeat("x", 20)+"\n"), automi.MaxLineSize(8)).
+			Collect(t.Context())
+		if !errors.Is(err, bufio.ErrTooLong) {
+			t.Fatalf("FromLines(MaxLineSize(8)) err = %v, want bufio.ErrTooLong", err)
+		}
+
+		// Non-positive and nil options are ignored cleanly.
+		got, err = automi.FromLines(strings.NewReader("ok\n"), nil, automi.MaxLineSize(0), automi.MaxLineSize(-5)).
+			Collect(t.Context())
+		if err != nil || !slices.Equal(got, []string{"ok"}) {
+			t.Fatalf("ignored opts = (%v, %v), want ([ok], nil)", got, err)
+		}
+	})
 }
 
 func TestFromReaderAndToWriter(t *testing.T) {

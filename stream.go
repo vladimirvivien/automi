@@ -142,3 +142,29 @@ func (s Stream[T]) GroupBy[K comparable](ctx context.Context, keyFn func(T) K) (
 	}
 	return groups, nil
 }
+
+// First returns the first element emitted by the stream, stopping upstream immediately.
+// When the stream completes without emitting an item, ok is false and err is nil.
+func (s Stream[T]) First(ctx context.Context) (T, bool, error) {
+	for v, err := range s.iter(ctx) {
+		if err != nil {
+			var zero T
+			return zero, false, err
+		}
+		return v, true, nil
+	}
+	var zero T
+	return zero, false, nil
+}
+
+// Count consumes the stream and returns the number of emitted elements.
+func (s Stream[T]) Count(ctx context.Context) (int, error) {
+	n := 0
+	for _, err := range s.iter(ctx) {
+		if err != nil {
+			return 0, err
+		}
+		n++
+	}
+	return n, nil
+}
