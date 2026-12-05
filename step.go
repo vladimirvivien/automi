@@ -70,6 +70,7 @@ func RetryIf(pred func(error) bool) RetryOption {
 
 func isRetryable(err error, pred func(error) bool) bool {
 	if errors.Is(err, ErrSkip) ||
+		errors.Is(err, ErrStop) ||
 		errors.Is(err, ErrCircuitOpen) ||
 		errors.Is(err, context.Canceled) ||
 		errors.Is(err, context.DeadlineExceeded) {
@@ -246,7 +247,7 @@ func (st Step[In, Out]) CircuitBreaker(threshold int, resetAfter time.Duration) 
 			state = breakerClosed
 			failures = 0
 			probeInFlight = false
-		case errors.Is(err, ErrSkip) || ctx.Err() != nil:
+		case errors.Is(err, ErrSkip) || errors.Is(err, ErrStop) || ctx.Err() != nil:
 			if isProbe {
 				probeInFlight = false
 			}
@@ -280,7 +281,7 @@ func (st Step[In, Out]) OnError(handler func(context.Context, In, error) error) 
 			return zero, ErrNilFunc
 		}
 		out, err := st(ctx, in)
-		if err == nil || errors.Is(err, ErrSkip) || handler == nil {
+		if err == nil || errors.Is(err, ErrSkip) || errors.Is(err, ErrStop) || handler == nil {
 			return out, err
 		}
 		if herr := handler(ctx, in, err); herr != nil && !errors.Is(herr, ErrSkip) {

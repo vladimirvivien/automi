@@ -78,7 +78,13 @@ func ToFunc[T any](fn func(context.Context, T) error) Sink[T] {
 			if err != nil {
 				return err
 			}
-			if serr := fn(ctx, v); serr != nil && !errors.Is(serr, ErrSkip) {
+			if serr := fn(ctx, v); serr != nil {
+				if errors.Is(serr, ErrSkip) {
+					continue
+				}
+				if errors.Is(serr, ErrStop) {
+					return ctx.Err()
+				}
 				return serr
 			}
 		}

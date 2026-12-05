@@ -76,6 +76,7 @@ func TestStepRetry(t *testing.T) {
 			opts []automi.RetryOption
 		}{
 			{name: "ErrSkip", err: automi.ErrSkip},
+			{name: "ErrStop", err: automi.ErrStop},
 			{name: "ErrCircuitOpen", err: automi.ErrCircuitOpen},
 			{name: "context.Canceled", err: context.Canceled},
 			{name: "context.DeadlineExceeded", err: context.DeadlineExceeded},
@@ -505,6 +506,50 @@ func TestStepChain(t *testing.T) {
 
 		if tailCalls.Load() != 0 {
 			t.Fatalf("tailCalls = %d, want 0", tailCalls.Load())
+		}
+	})
+
+	t.Run("ErrStop bypasses breaker and OnError and stops stream cleanly", func(t *testing.T) {
+		var onErrorCalled atomic.Bool
+		step := automi.Do(func(_ context.Context, v int) (int, error) {
+			if v == 3 {
+				return 0, automi.ErrStop
+			}
+			return v * 2, nil
+		}).
+			CircuitBreaker(1, time.Second).
+			OnError(func(_ context.Context, _ int, _ error) error {
+				onErrorCalled.Store(true)
+				return nil
+			})
+
+		got, err := automi.FromSlice([]int{1, 2, 3, 4}).TryMap(step).Collect(t.Context())
+		if err != nil || !slices.Equal(got, []int{2, 4}) {
+			t.Fatalf("Collect() = (%v, %v), want ([2 4], nil)", got, err)
+		}
+		if onErrorCalled.Load() {
+			t.Fatal("OnError should not be called for ErrStop")
+		}
+		// Breaker stays closed after ErrStop.
+		nextVal, nextErr := step(t.Context(), 5)
+		if nextErr != nil || nextVal != 10 {
+			t.Fatalf("after ErrStop step = (%d, %v), want (10, nil)", nextVal, nextErr)
+		}
+	})
+
+	t.Run("OnError returning ErrStop ends stream cleanly", func(t *testing.T) {
+		step := automi.Do(func(_ context.Context, v int) (int, error) {
+			if v == 2 {
+				return 0, errors.New("stop trigger")
+			}
+			return v, nil
+		}).OnError(func(_ context.Context, _ int, _ error) error {
+			return automi.ErrStop
+		})
+
+		got, err := automi.FromSlice([]int{1, 2, 3}).TryMap(step).Collect(t.Context())
+		if err != nil || !slices.Equal(got, []int{1}) {
+			t.Fatalf("Collect() = (%v, %v), want ([1], nil)", got, err)
 		}
 	})
 

@@ -346,3 +346,113 @@ func TestSinksAndTerminals(t *testing.T) {
 		t.Fatalf("ToSlice(nil) err = %v, want ErrNilSink", err)
 	}
 }
+
+func TestErrStop(t *testing.T) {
+	t.Run("FromSeq2 and FromFunc stop cleanly on ErrStop", func(t *testing.T) {
+		seqGot, err := automi.FromSeq2(func(yield func(int, error) bool) {
+			if !yield(1, nil) {
+				return
+			}
+			if !yield(0, automi.ErrStop) {
+				return
+			}
+			t.Fatal("FromSeq2 continued pulling after ErrStop")
+		}).Collect(t.Context())
+		if err != nil || !slices.Equal(seqGot, []int{1}) {
+			t.Fatalf("FromSeq2 ErrStop = (%v, %v), want ([1], nil)", seqGot, err)
+		}
+
+		pulls := 0
+		funcGot, err := automi.FromFunc(func(context.Context) (int, error) {
+			pulls++
+			switch pulls {
+			case 1:
+				return 10, nil
+			case 2:
+				return 0, automi.ErrStop
+			default:
+				t.Fatal("FromFunc pulled after ErrStop")
+				return 0, nil
+			}
+		}).Collect(t.Context())
+		if err != nil || !slices.Equal(funcGot, []int{10}) {
+			t.Fatalf("FromFunc ErrStop = (%v, %v), want ([10], nil)", funcGot, err)
+		}
+	})
+
+	t.Run("TryMap ErrStop stops upstream channel producer cleanly", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			in := make(chan int)
+			upstreamDone := make(chan struct{})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			go func() {
+				defer close(upstreamDone)
+				for i := 1; ; i++ {
+					select {
+					case in <- i:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}()
+
+			got, err := automi.FromChan(in).
+				TryMap(func(_ context.Context, v int) (int, error) {
+					if v == 3 {
+						return 0, automi.ErrStop
+					}
+					return v * 10, nil
+				}).
+				Collect(ctx)
+			if err != nil {
+				t.Fatalf("Collect() err = %v, want nil", err)
+			}
+			if want := []int{10, 20}; !slices.Equal(got, want) {
+				t.Fatalf("got = %v, want %v", got, want)
+			}
+			cancel()
+			<-upstreamDone
+		})
+	})
+
+	t.Run("Each and ToFunc stop cleanly on ErrStop and cancel upstream", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			in := make(chan int)
+			upstreamDone := make(chan struct{})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			go func() {
+				defer close(upstreamDone)
+				for i := 1; ; i++ {
+					select {
+					case in <- i:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}()
+
+			var seen []int
+			err := automi.FromChan(in).
+				Buffer(4).
+				Each(ctx, func(_ context.Context, v int) error {
+					if v == 3 {
+						return automi.ErrStop
+					}
+					seen = append(seen, v)
+					return nil
+				})
+			if err != nil {
+				t.Fatalf("Each() err = %v, want nil", err)
+			}
+			if want := []int{1, 2}; !slices.Equal(seen, want) {
+				t.Fatalf("seen = %v, want %v", seen, want)
+			}
+			cancel()
+			<-upstreamDone
+		})
+	})
+}

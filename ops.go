@@ -145,6 +145,9 @@ func (s Stream[T]) TryMap[U any](fn func(context.Context, T) (U, error)) Stream[
 					if errors.Is(terr, ErrSkip) {
 						continue
 					}
+					if errors.Is(terr, ErrStop) {
+						return
+					}
 					var zero U
 					yield(zero, terr)
 					return

@@ -106,6 +106,9 @@ func FromSeq2[T any](seq iter.Seq2[T, error]) Stream[T] {
 					if errors.Is(err, ErrSkip) {
 						continue
 					}
+					if errors.Is(err, ErrStop) {
+						return
+					}
 					var zero T
 					yield(zero, err)
 					return
@@ -134,7 +137,7 @@ func FromFunc[T any](next func(context.Context) (T, error)) Stream[T] {
 				}
 				v, err := next(ctx)
 				if err != nil {
-					if errors.Is(err, io.EOF) {
+					if errors.Is(err, io.EOF) || errors.Is(err, ErrStop) {
 						return
 					}
 					if errors.Is(err, ErrSkip) {

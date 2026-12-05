@@ -11,6 +11,8 @@ import (
 var (
 	// ErrSkip signals that a fallible transform or handler intentionally dropped an item.
 	ErrSkip = errors.New("automi: skip item")
+	// ErrStop signals that a source, transform, or handler cleanly ended the stream early.
+	ErrStop = errors.New("automi: stop stream")
 	// ErrNilSource indicates a nil Source was passed to From.
 	ErrNilSource = errors.New("automi: nil source")
 	// ErrNilSink indicates a nil Sink was passed to Into.

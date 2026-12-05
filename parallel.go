@@ -106,6 +106,9 @@ func parMapSerial[T, U any](s Stream[T], fn func(context.Context, T) (U, error))
 					if errors.Is(ferr, ErrSkip) {
 						continue
 					}
+					if errors.Is(ferr, ErrStop) {
+						return
+					}
 					var zero U
 					yield(zero, ferr)
 					return
@@ -123,8 +126,9 @@ func parMapSerial[T, U any](s Stream[T], fn func(context.Context, T) (U, error))
 }
 
 type parResult[U any] struct {
-	val U
-	err error
+	val  U
+	err  error
+	stop bool
 }
 
 func parMapUnordered[T, U any](s Stream[T], fn func(context.Context, T) (U, error), cfg parConfig) Stream[U] {
@@ -185,6 +189,13 @@ func parMapUnordered[T, U any](s Stream[T], fn func(context.Context, T) (U, erro
 							if errors.Is(err, ErrSkip) {
 								continue
 							}
+							if errors.Is(err, ErrStop) {
+								select {
+								case results <- parResult[U]{stop: true}:
+								case <-innerCtx.Done():
+								}
+								return
+							}
 							select {
 							case results <- parResult[U]{val: out, err: err}:
 							case <-innerCtx.Done():
@@ -205,6 +216,13 @@ func parMapUnordered[T, U any](s Stream[T], fn func(context.Context, T) (U, erro
 				if res.err != nil {
 					var zero U
 					yield(zero, res.err)
+					return
+				}
+				if res.stop {
+					if cerr := ctx.Err(); cerr != nil {
+						var zero U
+						yield(zero, cerr)
+					}
 					return
 				}
 				if !yield(res.val, nil) {
@@ -229,6 +247,7 @@ type orderedResult[U any] struct {
 	val  U
 	err  error
 	skip bool
+	stop bool
 }
 
 func parMapOrdered[T, U any](s Stream[T], fn func(context.Context, T) (U, error), cfg parConfig) Stream[U] {
@@ -296,15 +315,21 @@ func parMapOrdered[T, U any](s Stream[T], fn func(context.Context, T) (U, error)
 							}
 							out, err := callSafe(innerCtx, fn, job.val)
 							res := orderedResult[U]{seq: job.seq}
-							if errors.Is(err, ErrSkip) {
+							switch {
+							case errors.Is(err, ErrSkip):
 								res.skip = true
-							} else {
+							case errors.Is(err, ErrStop):
+								res.stop = true
+							default:
 								res.val = out
 								res.err = err
 							}
 							select {
 							case results <- res:
 							case <-innerCtx.Done():
+								return
+							}
+							if res.stop {
 								return
 							}
 						}
@@ -327,6 +352,13 @@ func parMapOrdered[T, U any](s Stream[T], fn func(context.Context, T) (U, error)
 				if r.err != nil {
 					var zero U
 					yield(zero, r.err)
+					return false
+				}
+				if r.stop {
+					if cerr := ctx.Err(); cerr != nil {
+						var zero U
+						yield(zero, cerr)
+					}
 					return false
 				}
 				if r.skip {
@@ -382,7 +414,13 @@ func (s Stream[T]) ParEach(ctx context.Context, workers int, fn func(context.Con
 			if cerr := ctx.Err(); cerr != nil {
 				return cerr
 			}
-			if ferr := callSafeErr(ctx, fn, v); ferr != nil && !errors.Is(ferr, ErrSkip) {
+			if ferr := callSafeErr(ctx, fn, v); ferr != nil {
+				if errors.Is(ferr, ErrSkip) {
+					continue
+				}
+				if errors.Is(ferr, ErrStop) {
+					return ctx.Err()
+				}
 				return ferr
 			}
 		}
@@ -394,16 +432,29 @@ func (s Stream[T]) ParEach(ctx context.Context, workers int, fn func(context.Con
 
 	jobs := make(chan T, workers)
 	var (
-		errOnce  sync.Once
+		mu       sync.Mutex
 		firstErr error
+		stopped  bool
 	)
 	recordErr := func(err error) {
-		if err != nil {
-			errOnce.Do(func() {
-				firstErr = err
-				cancel()
-			})
+		if err == nil {
+			return
 		}
+		mu.Lock()
+		defer mu.Unlock()
+		if stopped && ctx.Err() == nil && errors.Is(err, context.Canceled) {
+			return
+		}
+		if firstErr == nil || (errors.Is(firstErr, context.Canceled) && !errors.Is(err, context.Canceled)) {
+			firstErr = err
+		}
+		cancel()
+	}
+	recordStop := func() {
+		mu.Lock()
+		stopped = true
+		mu.Unlock()
+		cancel()
 	}
 
 	var workerWG sync.WaitGroup
@@ -420,7 +471,14 @@ func (s Stream[T]) ParEach(ctx context.Context, workers int, fn func(context.Con
 					if !ok {
 						return
 					}
-					if err := callSafeErr(innerCtx, fn, item); err != nil && !errors.Is(err, ErrSkip) {
+					if err := callSafeErr(innerCtx, fn, item); err != nil {
+						if errors.Is(err, ErrSkip) {
+							continue
+						}
+						if errors.Is(err, ErrStop) {
+							recordStop()
+							return
+						}
 						recordErr(err)
 						return
 					}

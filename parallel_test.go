@@ -644,3 +644,150 @@ func TestParEach(t *testing.T) {
 		})
 	})
 }
+
+func TestParallelErrStop(t *testing.T) {
+	t.Run("ParMap Workers(1) serial path stops cleanly on ErrStop", func(t *testing.T) {
+		var seen []int
+		got, err := automi.FromSlice([]int{1, 2, 3, 4}).
+			ParMap(func(_ context.Context, v int) (int, error) {
+				seen = append(seen, v)
+				if v == 3 {
+					return 0, automi.ErrStop
+				}
+				return v * 10, nil
+			}, automi.Workers(1)).
+			Collect(t.Context())
+		if err != nil || !slices.Equal(got, []int{10, 20}) {
+			t.Fatalf("Collect() = (%v, %v), want ([10 20], nil)", got, err)
+		}
+		if !slices.Equal(seen, []int{1, 2, 3}) {
+			t.Fatalf("seen = %v, want [1 2 3]", seen)
+		}
+	})
+
+	t.Run("ParMap unordered cancels siblings and returns nil on ErrStop", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			worker1Started := make(chan struct{})
+			worker1Exited := make(chan struct{})
+
+			got, err := automi.FromSlice([]int{1, 2, 3, 4}).
+				ParMap(func(ctx context.Context, v int) (int, error) {
+					if v == 1 {
+						close(worker1Started)
+						<-ctx.Done()
+						close(worker1Exited)
+						return 0, ctx.Err()
+					}
+					if v == 2 {
+						<-worker1Started
+						return 0, automi.ErrStop
+					}
+					return v, nil
+				}, automi.Workers(2)).
+				Collect(t.Context())
+			if err != nil {
+				t.Fatalf("Collect() err = %v, want nil", err)
+			}
+			_ = got
+			select {
+			case <-worker1Exited:
+			default:
+				t.Fatal("sibling worker had not exited when ParMap returned")
+			}
+		})
+	})
+
+	t.Run("ParMap Ordered emits prior items before ErrStop index and cancels siblings", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			release1 := make(chan struct{})
+			stop2Sent := make(chan struct{})
+			worker3Started := make(chan struct{})
+			worker3Exited := make(chan struct{})
+
+			var got []int
+			var err error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				got, err = automi.FromSlice([]int{0, 1, 2, 3}).
+					ParMap(func(ctx context.Context, v int) (int, error) {
+						switch v {
+						case 0:
+							return 100, nil
+						case 1:
+							<-release1
+							return 101, nil
+						case 2:
+							close(stop2Sent)
+							return 0, automi.ErrStop
+						default:
+							close(worker3Started)
+							<-ctx.Done()
+							close(worker3Exited)
+							return 0, ctx.Err()
+						}
+					}, automi.Workers(4), automi.Ordered()).
+					Collect(t.Context())
+			}()
+
+			<-stop2Sent
+			<-worker3Started
+			close(release1)
+			<-done
+
+			if err != nil {
+				t.Fatalf("Collect() err = %v, want nil", err)
+			}
+			if want := []int{100, 101}; !slices.Equal(got, want) {
+				t.Fatalf("got = %v, want %v", got, want)
+			}
+			select {
+			case <-worker3Exited:
+			default:
+				t.Fatal("sibling worker had not exited when Ordered ParMap returned")
+			}
+		})
+	})
+
+	t.Run("ParEach workers=1 and concurrent stop cleanly on ErrStop", func(t *testing.T) {
+		var count int
+		err := automi.FromSlice([]int{1, 2, 3}).ParEach(t.Context(), 1, func(_ context.Context, v int) error {
+			if v == 2 {
+				return automi.ErrStop
+			}
+			count++
+			return nil
+		})
+		if err != nil || count != 1 {
+			t.Fatalf("ParEach(1) = (%d, %v), want (1, nil)", count, err)
+		}
+
+		synctest.Test(t, func(t *testing.T) {
+			worker1Started := make(chan struct{})
+			worker1Exited := make(chan struct{})
+
+			err := automi.FromSlice([]int{1, 2, 3, 4}).
+				ParEach(t.Context(), 2, func(ctx context.Context, v int) error {
+					if v == 1 {
+						close(worker1Started)
+						<-ctx.Done()
+						close(worker1Exited)
+						return ctx.Err()
+					}
+					if v == 2 {
+						<-worker1Started
+						return automi.ErrStop
+					}
+					return nil
+				})
+			if err != nil {
+				t.Fatalf("ParEach() err = %v, want nil", err)
+			}
+			select {
+			case <-worker1Exited:
+			default:
+				t.Fatal("sibling worker had not exited when ParEach returned")
+			}
+		})
+	})
+}
