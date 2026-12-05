@@ -42,7 +42,7 @@ Passing `perSec <= 0` to `RateLimit` yields a positive-rate error on iteration (
 | `Multiplier(m float64)` | `2.0` | Ignored when `m <= 0` | Exponential backoff factor applied between attempts. |
 | `MaxDelay(d time.Duration)` | Unlimited (`0`) | Ignored when `d <= 0` | Caps computed delay before and after jitter. |
 | `Jitter(fraction float64)` | `0` | Clamped to `[0, 1]` | Symmetric random jitter around delay: `delay * (1 ± fraction)`. |
-| `RetryIf(pred func(error) bool)` | Retry non-terminal errors | `nil` resets to default | Retries only when `pred(err)` returns `true`. Does not override terminal skip/context/circuit exclusions. |
+| `RetryIf(pred func(error) bool)` | Retry non-terminal errors | `nil` resets to default | Retries only when `pred(err)` returns `true`. Does not override terminal skip/stop/context/circuit exclusions. |
 
 `Retry` clamps `attempts < 1` to `1` and `initialBackoff < 0` to `0`.
 
@@ -59,6 +59,12 @@ Passing `perSec <= 0` to `RateLimit` yields a positive-rate error on iteration (
 | `Comma(r rune)` | `','` | Ignored when `r <= 0` | Sets CSV field delimiter rune (`FromCSV` and `ToCSV`). |
 | `SkipHeader()` | Emit first row | — | Discards the first non-empty record before yielding rows (`FromCSV` only). |
 
+## `LinesOption` (`FromLines`)
+
+| Option | Default | Invalid / Clamping Rule | Behavior |
+|---|---|---|---|
+| `MaxLineSize(n int)` | `bufio.Scanner` default (`64 KiB`) | Ignored when `n <= 0` | Sets maximum line token length in bytes accepted by `FromLines`. |
+
 ## Fixed Threshold Defaults on Methods
 
 | Primitive | Parameter | Default / Clamping Rule |
@@ -68,4 +74,5 @@ Passing `perSec <= 0` to `RateLimit` yields a positive-rate error on iteration (
 | `Take` | `n int` | Values `<= 0` return an empty stream without iterating upstream. |
 | `Drop` | `n int` | Values `<= 0` return the stream unchanged. |
 | `Debounce` | `d time.Duration` | Values `<= 0` return the stream unchanged. |
+| `Step.Timeout` | `d time.Duration` | Values `<= 0` return the step unchanged. |
 | `Step.CircuitBreaker` | `threshold int`, `resetAfter time.Duration` | `threshold < 1` clamps to `1`; `resetAfter < 0` clamps to `0`. |

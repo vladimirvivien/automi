@@ -13,20 +13,32 @@ billable := automi.FromSlice(orders).
 	Filter(func(o Order) bool { return !o.Canceled && o.TotalCents > 0 })
 ```
 
-### `Take`
+### `Take` and `TakeWhile`
 
-`(s Stream[T]) Take(n int) Stream[T]` emits at most the first `n` items and stops pulling upstream as soon as `n` items are delivered. If `n <= 0`, upstream is never iterated.
+- `(s Stream[T]) Take(n int) Stream[T]` emits at most the first `n` items and stops pulling upstream as soon as `n` items are delivered. If `n <= 0`, upstream is never iterated.
+- `(s Stream[T]) TakeWhile(pred func(T) bool) Stream[T]` emits elements while `pred(v)` returns `true` and stops pulling upstream cleanly on the first `false` result. Passing `nil` yields `ErrNilFunc`.
 
 ```go
 sample := automi.FromLines(accessLog).Take(100)
+prefix := automi.FromSlice([]int{1, 2, 5, 1}).TakeWhile(func(n int) bool { return n < 4 }) // [1, 2]
 ```
 
-### `Drop`
+### `Drop` and `DropWhile`
 
-`(s Stream[T]) Drop(n int) Stream[T]` skips the first `n` items before emitting remaining elements. If `n <= 0`, `Drop` returns `s` unchanged.
+- `(s Stream[T]) Drop(n int) Stream[T]` skips the first `n` items before emitting remaining elements. If `n <= 0`, `Drop` returns `s` unchanged.
+- `(s Stream[T]) DropWhile(pred func(T) bool) Stream[T]` skips leading items while `pred(v)` returns `true`, then emits that first non-matching item and all remaining items without calling `pred` again. Passing `nil` yields `ErrNilFunc`.
 
 ```go
 tailLogs := automi.FromLines(auditStream).Drop(10)
+body := automi.FromLines(emailStream).DropWhile(func(line string) bool { return line != "" })
+```
+
+### `Dedup`
+
+`(s Stream[T]) Dedup(eq func(a, b T) bool) Stream[T]` drops consecutive duplicates where `eq(prev, curr)` returns `true`, keeping `O(1)` state so it runs safely on unbounded streams. Passing `nil` yields `ErrNilFunc`.
+
+```go
+changes := automi.FromChan(sensorReadings).Dedup(func(a, b float64) bool { return a == b })
 ```
 
 ### `Tap`
@@ -54,12 +66,23 @@ csvRows := automi.FromSlice(orders).
 	})
 ```
 
+### `Scan`
+
+`(s Stream[T]) Scan[U any](init U, fn func(U, T) U) Stream[U]` applies `acc = fn(acc, v)` starting from `init` and emits every intermediate accumulated value downstream. An empty stream emits zero items, and each execution starts from a fresh `init`. Passing `nil` yields `ErrNilFunc`.
+
+```go
+runningTotals := automi.FromChan(payments).Scan(0, func(sum, cents int) int {
+	return sum + cents
+})
+```
+
 ### `TryMap`
 
 `(s Stream[T]) TryMap[U any](fn func(context.Context, T) (U, error)) Stream[U]` executes a context-aware fallible transform per item:
 
 - Returning `nil` emits the transformed value.
 - Returning `ErrSkip` drops the item and continues streaming.
+- Returning `ErrStop` ends the stream cleanly without an error and triggers upstream unwinding.
 - Returning any other error stops iteration and surfaces that error to the terminal.
 
 Any `Step[T, U]` matches `fn`'s signature and passes directly to `TryMap`. Passing `nil` yields `ErrNilFunc`.
@@ -75,16 +98,21 @@ parsed := automi.FromLines(rawMetrics).
 	})
 ```
 
-### `FlatMap`
+### `FlatMap` and `TryFlatMap`
 
-`(s Stream[T]) FlatMap[U any](fn func(T) iter.Seq[U]) Stream[U]` expands each input item into zero, one, or many downstream items returned as a standard `iter.Seq[U]`. Returning `nil` from `fn` skips emitting items for that input.
+`(s Stream[T]) FlatMap[U any](fn func(T) iter.Seq[U]) Stream[U]` expands each input item into zero, one, or many downstream items returned as a standard `iter.Seq[U]`. `(s Stream[T]) TryFlatMap[U any](fn func(context.Context, T) iter.Seq2[U, error]) Stream[U]` provides the context-aware, fallible counterpart: pairs with `ErrSkip` are skipped, `ErrStop` ends the stream cleanly, and any other error stops iteration. Returning `nil` from `fn` skips emitting items for that input.
 
-`FlatMap` checks `ctx.Err()` on every yielded inner item and stops immediately if `ctx` cancels or a downstream stage (such as `Take`) exits early. Passing `nil` yields `ErrNilFunc`.
+Both methods check `ctx.Err()` on every yielded inner item and stop immediately if `ctx` cancels or a downstream stage (such as `Take`) exits early. Passing `nil` yields `ErrNilFunc`.
 
 ```go
 lineItems := automi.FromSlice(invoices).
 	FlatMap(func(inv Invoice) iter.Seq[LineItem] {
 		return slices.Values(inv.Items)
+	})
+
+records := automi.FromSlice(pageURLs).
+	TryFlatMap(func(ctx context.Context, url string) iter.Seq2[Record, error] {
+		return fetchPageRecords(ctx, url)
 	})
 ```
 

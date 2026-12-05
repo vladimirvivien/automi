@@ -33,7 +33,7 @@ jobs := automi.FromChan(workQueueCh).
 
 ### `FromSeq` and `FromSeq2`
 
-`FromSeq[T any](seq iter.Seq[T]) Stream[T]` adapts a single-value standard Go iterator (`slices.Values`, `maps.Keys`, `strings.Lines`). `FromSeq2[T any](seq iter.Seq2[T, error]) Stream[T]` adapts a fallible iterator: items paired with `ErrSkip` are dropped silently, while any other non-nil error stops iteration and propagates downstream.
+`FromSeq[T any](seq iter.Seq[T]) Stream[T]` adapts a single-value standard Go iterator (`slices.Values`, `maps.Keys`, `strings.Lines`). `FromSeq2[T any](seq iter.Seq2[T, error]) Stream[T]` adapts a fallible iterator: items paired with `ErrSkip` are dropped silently, `ErrStop` ends the stream cleanly without an error, and any other non-nil error stops iteration and propagates downstream.
 
 Passing a `nil` iterator yields an empty stream.
 
@@ -46,7 +46,7 @@ scanned := automi.FromSeq2(queryRowIterator)
 
 `FromFunc[T any](next func(context.Context) (T, error)) Stream[T]` pulls items repeatedly by calling `next(ctx)`:
 
-- Return `io.EOF` to end the stream cleanly.
+- Return `io.EOF` or `ErrStop` to end the stream cleanly.
 - Return `ErrSkip` to skip the current turn and pull again.
 - Return any other error to stop iteration and surface that error to the terminal.
 - Passing `nil` yields `ErrNilFunc`.
@@ -68,10 +68,14 @@ messages := automi.FromFunc(func(ctx context.Context) (gRPCMessage, error) {
 
 ### `FromLines`
 
-`FromLines(r io.Reader) Stream[string]` streams newline-delimited text lines using `bufio.Scanner`. Passing `nil` yields `ErrNilReader`. Scanner errors propagate when iteration finishes.
+`FromLines(r io.Reader, opts ...LinesOption) Stream[string]` streams newline-delimited text lines using `bufio.Scanner`. Passing `nil` yields `ErrNilReader`. Scanner errors propagate when iteration finishes.
+
+| Option | Effect |
+|---|---|
+| `MaxLineSize(n int)` | Sets the maximum accepted line length in bytes (ignored if `n <= 0`; defaults to `bufio.Scanner`'s 64 KiB cap). |
 
 ```go
-errorsOnly := automi.FromLines(logFile).
+errorsOnly := automi.FromLines(logFile, automi.MaxLineSize(256*1024)).
 	Filter(func(line string) bool { return strings.Contains(line, `"level":"error"`) })
 ```
 

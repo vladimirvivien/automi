@@ -31,7 +31,7 @@ err := alerts.Into(ctx, automi.ToChan(alertCh, automi.CloseOnDone()))
 
 ### `ToFunc`
 
-`ToFunc[T any](fn func(context.Context, T) error) Sink[T]` invokes `fn(ctx, v)` per item. Returning `ErrSkip` is ignored cleanly; any other error aborts consumption. Passing `nil` returns `ErrNilFunc`.
+`ToFunc[T any](fn func(context.Context, T) error) Sink[T]` invokes `fn(ctx, v)` per item. Returning `ErrSkip` is ignored cleanly; returning `ErrStop` stops consumption cleanly without an error; any other error aborts consumption. Passing `nil` returns `ErrNilFunc`.
 
 ```go
 err := batches.Into(ctx, automi.ToFunc(func(ctx context.Context, b []Record) error {
@@ -71,20 +71,25 @@ err := stream.Tap(recordMetric).Into(ctx, automi.Discard[Event]())
 
 `(s Stream[T]) Into(ctx context.Context, sink Sink[T]) error` passes `s`'s iterator to `sink.Consume`. Passing `nil` returns `ErrNilSink`.
 
-### `Collect`
+### `Collect`, `First`, and `Count`
 
-`(s Stream[T]) Collect(ctx context.Context) ([]T, error)` materializes all items into a slice and stops on the first error.
+- `(s Stream[T]) Collect(ctx context.Context) ([]T, error)` materializes all items into a slice and stops on the first error.
+- `(s Stream[T]) First(ctx context.Context) (T, bool, error)` returns the first emitted item and cancels upstream immediately (`ok` is `false` when the stream completes empty).
+- `(s Stream[T]) Count(ctx context.Context) (int, error)` drains the stream and returns the total count of emitted items without allocating a slice.
 
 ```go
 items, err := automi.FromSlice([]int{1, 2, 3}).
 	Map(func(n int) int { return n * 2 }).
 	Collect(ctx) // [2, 4, 6]
+
+firstMatch, ok, err := logs.Filter(isAlert).First(ctx)
+totalAlerts, err := logs.Filter(isAlert).Count(ctx)
 ```
 
 ### `Each` and `ParEach`
 
-- `(s Stream[T]) Each(ctx context.Context, fn func(context.Context, T) error) error` runs `fn` sequentially per item (ignoring `ErrSkip`).
-- `(s Stream[T]) ParEach(ctx context.Context, workers int, fn func(context.Context, T) error) error` runs `fn` across `workers` concurrent goroutines (or inline when `workers == 1`). See [Bounded Concurrency](concurrency.md#pareach-concurrent-terminal-side-effects).
+- `(s Stream[T]) Each(ctx context.Context, fn func(context.Context, T) error) error` runs `fn` sequentially per item (ignoring `ErrSkip` and stopping cleanly on `ErrStop`).
+- `(s Stream[T]) ParEach(ctx context.Context, workers int, fn func(context.Context, T) error) error` runs `fn` across `workers` concurrent goroutines (or inline when `workers == 1`). Use `DoErr(fn)...Run` to attach `Step` resilience policies directly to `Each` or `ParEach`. See [Bounded Concurrency](concurrency.md#pareach-concurrent-terminal-side-effects).
 
 ### `Reduce`
 

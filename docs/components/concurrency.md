@@ -39,10 +39,11 @@ decoupled := stream.ParMap(fn, automi.Workers(1), automi.BufferSize(16))
 - **Unordered (default):** Emits each result as soon as its worker finishes, minimizing latency when per-item durations vary. Channel capacity is `BufferSize` if set, otherwise `workers`.
 - **Ordered (`Ordered()`):** Caps total in-flight plus pending reordered items via a semaphore sized to `BufferSize` if set, or `max(workers*2, 16)` by default. Head-of-line stalls block upstream feeding cleanly once the window fills instead of growing maps unboundedly.
 
-### Errors, `ErrSkip`, and Panics
+### Errors, `ErrSkip`, `ErrStop`, and Panics
 
 - Returning `ErrSkip` drops that item cleanly (even in `Ordered()` mode, advancing sequence numbers without stalling later items).
-- A non-skip error or recovered panic (`automi: worker panic: <val>`) cancels sibling workers, awaits full goroutine teardown, and halts the stream with the error.
+- Returning `ErrStop` ends the stream cleanly without error. In `Ordered()` mode, items before the lowest `ErrStop` sequence index emit in order before stopping and canceling siblings.
+- A non-skip, non-stop error or recovered panic (`automi: worker panic: <val>`) cancels sibling workers, awaits full goroutine teardown, and halts the stream with the error.
 - Parent context cancellation propagates cleanly even if a worker handles `<-ctx.Done()` by returning `ErrSkip`.
 
 ---
@@ -62,8 +63,8 @@ err := automi.FromSlice(webhooks).
 
 - **Worker count:** `workers <= 0` defaults to `max(runtime.GOMAXPROCS(0), 1)`. `workers == 1` executes inline without goroutines or channels.
 - **Nil callback:** `fn == nil` returns `ErrNilFunc`.
-- **`ErrSkip`:** Ignored without failing the stream.
-- **Errors & panics:** The first non-skip error, recovered worker panic (`automi: worker panic: <val>`), or upstream stream error cancels sibling workers, waits for all workers to return (`sync.WaitGroup.Wait()`), and returns that first error.
+- **`ErrSkip` / `ErrStop`:** `ErrSkip` is ignored without failing the stream; `ErrStop` stops remaining work cleanly and awaits sibling worker exit without returning an error.
+- **Errors & panics:** The first non-skip, non-stop error, recovered worker panic (`automi: worker panic: <val>`), or upstream stream error cancels sibling workers, waits for all workers to return (`sync.WaitGroup.Wait()`), and returns that first error.
 - **Cancellation:** If workers return `ErrSkip` on shutdown after parent `ctx` cancels, `ParEach` still returns `ctx.Err()`.
 
 Use `ParMap` when downstream stages need transformed outputs; use `ParEach` when the pipeline ends with side effects such as database writes, RPC calls, or broker publishes.

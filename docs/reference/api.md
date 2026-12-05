@@ -33,6 +33,7 @@ type Step[In, Out any] func(context.Context, In) (Out, error)
 ```go
 var (
 	ErrSkip        = errors.New("automi: skip item")
+	ErrStop        = errors.New("automi: stop stream")
 	ErrNilSource   = errors.New("automi: nil source")
 	ErrNilSink     = errors.New("automi: nil sink")
 	ErrNilFunc     = errors.New("automi: nil function")
@@ -54,7 +55,7 @@ func FromSeq[T any](seq iter.Seq[T]) Stream[T]
 func FromSeq2[T any](seq iter.Seq2[T, error]) Stream[T]
 func FromFunc[T any](next func(context.Context) (T, error)) Stream[T]
 func FromCSV(r io.Reader, opts ...CSVOption) Stream[[]string]
-func FromLines(r io.Reader) Stream[string]
+func FromLines(r io.Reader, opts ...LinesOption) Stream[string]
 func FromReader(r io.Reader, chunkSize int) Stream[[]byte]
 ```
 
@@ -67,11 +68,16 @@ func FromReader(r io.Reader, chunkSize int) Stream[[]byte]
 ```go
 func (s Stream[T]) Filter(pred func(T) bool) Stream[T]
 func (s Stream[T]) Take(n int) Stream[T]
+func (s Stream[T]) TakeWhile(pred func(T) bool) Stream[T]
 func (s Stream[T]) Drop(n int) Stream[T]
+func (s Stream[T]) DropWhile(pred func(T) bool) Stream[T]
+func (s Stream[T]) Dedup(eq func(a, b T) bool) Stream[T]
 func (s Stream[T]) Tap(fn func(T)) Stream[T]
 func (s Stream[T]) Map[U any](fn func(T) U) Stream[U]
+func (s Stream[T]) Scan[U any](init U, fn func(U, T) U) Stream[U]
 func (s Stream[T]) TryMap[U any](fn func(context.Context, T) (U, error)) Stream[U]
 func (s Stream[T]) FlatMap[U any](fn func(T) iter.Seq[U]) Stream[U]
+func (s Stream[T]) TryFlatMap[U any](fn func(context.Context, T) iter.Seq2[U, error]) Stream[U]
 func (s Stream[T]) Through[U any](stage func(Stream[T]) Stream[U]) Stream[U]
 ```
 
@@ -91,6 +97,8 @@ func (s Stream[T]) Debounce(d time.Duration) Stream[T]
 func (s Stream[T]) All(ctx context.Context) iter.Seq2[T, error]
 func (s Stream[T]) Into(ctx context.Context, sink Sink[T]) error
 func (s Stream[T]) Collect(ctx context.Context) ([]T, error)
+func (s Stream[T]) First(ctx context.Context) (T, bool, error)
+func (s Stream[T]) Count(ctx context.Context) (int, error)
 func (s Stream[T]) Each(ctx context.Context, fn func(context.Context, T) error) error
 func (s Stream[T]) ParEach(ctx context.Context, workers int, fn func(context.Context, T) error) error
 func (s Stream[T]) Reduce[U any](ctx context.Context, init U, fn func(U, T) U) (U, error)
@@ -103,12 +111,16 @@ func (s Stream[T]) GroupBy[K comparable](ctx context.Context, keyFn func(T) K) (
 
 ```go
 func Do[In, Out any](fn func(context.Context, In) (Out, error)) Step[In, Out]
+func DoErr[T any](fn func(context.Context, T) error) Step[T, struct{}]
 func Chain[T any](steps ...Step[T, T]) Step[T, T]
 
+func (st Step[In, Out]) Run(ctx context.Context, in In) error
 func (st Step[In, Out]) Then[Next any](next func(context.Context, Out) (Next, error)) Step[In, Next]
 func (st Step[In, Out]) Retry(attempts int, initialBackoff time.Duration, opts ...RetryOption) Step[In, Out]
 func (st Step[In, Out]) CircuitBreaker(threshold int, resetAfter time.Duration) Step[In, Out]
 func (st Step[In, Out]) OnError(handler func(context.Context, In, error) error) Step[In, Out]
+func (st Step[In, Out]) Timeout(d time.Duration) Step[In, Out]
+func (st Step[In, Out]) Recover(fn func(context.Context, In, error) (Out, error)) Step[In, Out]
 ```
 
 ---
@@ -170,4 +182,7 @@ func CloseOnDone() ChanOption
 type CSVOption func(*csvConfig)
 func Comma(r rune) CSVOption
 func SkipHeader() CSVOption
+
+type LinesOption func(*linesConfig)
+func MaxLineSize(n int) LinesOption
 ```

@@ -23,7 +23,7 @@ Read the full guides, component reference, and complete runnable programs on the
 Writing concurrent pipelines in Go mixes tricky concurrency invariants directly into business logic. Automi packages bounded in-flight ordering, idle-timer batch flushing, panic recovery, and clean goroutine teardown behind a compile-time type-safe `Stream[T]` builder.
 
 - **Compile-time type safety:** `Stream[T]` methods verify input and output types across every stage at compile time without reflection.
-- **Lazy iterator fusion:** `Filter`, `Map`, `TryMap`, `FlatMap`, `Take`, `Drop`, `Tap`, and `Through` compose directly over `iter.Seq2[T, error]` without spawning goroutines or allocating channels.
+- **Lazy iterator fusion:** `Filter`, `Map`, `TryMap`, `Scan`, `FlatMap`, `TryFlatMap`, `Take`, `TakeWhile`, `Drop`, `DropWhile`, `Dedup`, `Tap`, and `Through` compose directly over `iter.Seq2[T, error]` without spawning goroutines or allocating channels.
 - **Structured concurrency:** `ParMap`, `ParEach`, timed `Batch`, `Buffer`, `Debounce`, `Merge`, `Zip`, and `FanOut` manage bounded channels under a child `context.Context` and wait for every goroutine to exit before returning (`ParMap` with `Workers(1)` and no `BufferSize` runs inline without spawning goroutines).
 - **Thin source and sink seams:** `Source[T]`, `Sink[T]`, `SinkFunc[T]`, and `FromFunc` adapt local slices, channels, iterators, and files—plus external brokers, RPC streams, and database cursors—without adding third-party dependencies to `automi`.
 
@@ -37,7 +37,7 @@ go get github.com/vladimirvivien/automi
 
 ## Quick Start
 
-A pipeline starts at a `From*` constructor, chains transformations on `Stream[T]`, and executes only when a terminal method runs (`Into`, `Collect`, `Each`, `ParEach`, `Reduce`, `GroupBy`, or `All`).
+A pipeline starts at a `From*` constructor, chains transformations on `Stream[T]`, and executes only when a terminal method runs (`Into`, `Collect`, `First`, `Count`, `Each`, `ParEach`, `Reduce`, `GroupBy`, or `All`).
 
 ```go
 package main
@@ -180,13 +180,13 @@ All primitives live in the root `github.com/vladimirvivien/automi` package. See 
 
 | Category | Primitives |
 |---|---|
-| **Core Types & Sentinels** | `Stream[T]`, `Source[T]`, `Sink[T]`, `SinkFunc[T]`, `Pair[A, B]`, `ErrSkip`, `ErrNilSource`, `ErrNilSink`, `ErrNilFunc`, `ErrNilReader`, `ErrNilWriter`, `ErrCircuitOpen` |
-| **Sources (`From*`)** | `From`, `FromSlice`, `FromChan`, `FromSeq`, `FromSeq2`, `FromFunc`, `FromCSV` (`Comma`, `SkipHeader`), `FromLines`, `FromReader` |
-| **Fused Sync Methods** | `Filter`, `Map`, `TryMap`, `FlatMap`, `Take`, `Drop`, `Tap`, `Through` |
-| **Steps & Resilience (`Step[In, Out]`)** | `Do`, `Chain`, `.Then`, `.Retry` (`Jitter`, `MaxDelay`, `Multiplier`, `RetryIf`), `.CircuitBreaker`, `.OnError` |
+| **Core Types & Sentinels** | `Stream[T]`, `Source[T]`, `Sink[T]`, `SinkFunc[T]`, `Pair[A, B]`, `ErrSkip`, `ErrStop`, `ErrNilSource`, `ErrNilSink`, `ErrNilFunc`, `ErrNilReader`, `ErrNilWriter`, `ErrCircuitOpen` |
+| **Sources (`From*`)** | `From`, `FromSlice`, `FromChan`, `FromSeq`, `FromSeq2`, `FromFunc`, `FromCSV` (`Comma`, `SkipHeader`), `FromLines` (`MaxLineSize`), `FromReader` |
+| **Fused Sync Methods** | `Filter`, `Take`, `TakeWhile`, `Drop`, `DropWhile`, `Dedup`, `Tap`, `Map`, `Scan`, `TryMap`, `FlatMap`, `TryFlatMap`, `Through` |
+| **Steps & Resilience (`Step[In, Out]`)** | `Do`, `DoErr`, `Chain`, `.Then`, `.Run`, `.Timeout`, `.Retry` (`Jitter`, `MaxDelay`, `Multiplier`, `RetryIf`), `.CircuitBreaker`, `.OnError`, `.Recover` |
 | **Concurrent & Flow** | `ParMap` (`Workers`, `Ordered`, `BufferSize`; `Workers(1)` runs inline unless `BufferSize` is set), `ParEach`, `Batch` (`MaxSize`, `MaxWait`), `Buffer` / `BufferDrop` (`Block`, `DropOldest`, `DropNewest`), `RateLimit` (`Burst`), `Debounce` |
 | **Combinators** | `Concat`, `Merge`, `Zip`, `FanOut` |
-| **Sinks (`To*`) & Terminals** | `ToSlice`, `ToChan` (`CloseOnDone`), `ToFunc`, `ToWriter`, `ToCSV`, `Discard`, `Into`, `Collect`, `Each`, `ParEach`, `All`, `Reduce`, `GroupBy` |
+| **Sinks (`To*`) & Terminals** | `ToSlice`, `ToChan` (`CloseOnDone`), `ToFunc`, `ToWriter`, `ToCSV`, `Discard`, `Into`, `Collect`, `First`, `Count`, `Each`, `ParEach`, `All`, `Reduce`, `GroupBy` |
 
 *Note: `Batch` and `Zip` are package-level functions alongside `Concat`, `Merge`, and `FanOut` because Go's generic type rules disallow methods on `Stream[T]` whose return type instantiates `Stream` with a composite or generic wrapper of `T` (`Stream[[]T]` or `Stream[Pair[T, U]]`).*
 
