@@ -237,14 +237,16 @@ func (s Stream[T]) TryMap[U any](fn func(context.Context, T) (U, error)) Stream[
 	}
 	return Stream[U]{seq: func(ctx context.Context) iter.Seq2[U, error] {
 		return func(yield func(U, error) bool) {
+			cbCtx := stripErrRouter(ctx)
 			for v, err := range s.iter(ctx) {
 				if err != nil {
 					var zero U
 					yield(zero, err)
 					return
 				}
-				out, terr := fn(ctx, v)
+				out, terr := fn(cbCtx, v)
 				if terr != nil {
+					terr = resolveErr(ctx, terr)
 					if errors.Is(terr, ErrSkip) {
 						continue
 					}
@@ -304,6 +306,7 @@ func (s Stream[T]) TryFlatMap[U any](fn func(context.Context, T) iter.Seq2[U, er
 	}
 	return Stream[U]{seq: func(ctx context.Context) iter.Seq2[U, error] {
 		return func(yield func(U, error) bool) {
+			cbCtx := stripErrRouter(ctx)
 			for v, err := range s.iter(ctx) {
 				if err != nil {
 					var zero U
@@ -315,12 +318,13 @@ func (s Stream[T]) TryFlatMap[U any](fn func(context.Context, T) iter.Seq2[U, er
 					yield(zero, cerr)
 					return
 				}
-				sub := fn(ctx, v)
+				sub := fn(cbCtx, v)
 				if sub == nil {
 					continue
 				}
 				for item, serr := range sub {
 					if serr != nil {
+						serr = resolveErr(ctx, serr)
 						if errors.Is(serr, ErrSkip) {
 							continue
 						}

@@ -44,12 +44,25 @@ func BufferSize(n int) ParOption {
 	}
 }
 
+type workerPanicError struct {
+	val any
+}
+
+func (e workerPanicError) Error() string {
+	return fmt.Sprintf("automi: worker panic: %v", e.val)
+}
+
+func isWorkerPanic(err error) bool {
+	var pe workerPanicError
+	return errors.As(err, &pe)
+}
+
 func callSafe[In, Out any](ctx context.Context, fn func(context.Context, In) (Out, error), in In) (out Out, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			var zero Out
 			out = zero
-			err = fmt.Errorf("automi: worker panic: %v", r)
+			err = workerPanicError{val: r}
 		}
 	}()
 	return fn(ctx, in)
@@ -58,7 +71,7 @@ func callSafe[In, Out any](ctx context.Context, fn func(context.Context, In) (Ou
 func callSafeErr[In any](ctx context.Context, fn func(context.Context, In) error, in In) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("automi: worker panic: %v", r)
+			err = workerPanicError{val: r}
 		}
 	}()
 	return fn(ctx, in)
@@ -89,6 +102,7 @@ func (s Stream[T]) ParMap[U any](fn func(context.Context, T) (U, error), opts ..
 func parMapSerial[T, U any](s Stream[T], fn func(context.Context, T) (U, error)) Stream[U] {
 	return Stream[U]{seq: func(ctx context.Context) iter.Seq2[U, error] {
 		ctx = normalizeCtx(ctx)
+		cbCtx := stripErrRouter(ctx)
 		return func(yield func(U, error) bool) {
 			for v, err := range s.iter(ctx) {
 				if err != nil {
@@ -101,8 +115,11 @@ func parMapSerial[T, U any](s Stream[T], fn func(context.Context, T) (U, error))
 					yield(zero, cerr)
 					return
 				}
-				out, ferr := callSafe(ctx, fn, v)
+				out, ferr := callSafe(cbCtx, fn, v)
 				if ferr != nil {
+					if !isWorkerPanic(ferr) {
+						ferr = resolveErr(ctx, ferr)
+					}
 					if errors.Is(ferr, ErrSkip) {
 						continue
 					}
@@ -170,6 +187,7 @@ func parMapUnordered[T, U any](s Stream[T], fn func(context.Context, T) (U, erro
 				}
 			})
 
+			cbCtx := stripErrRouter(innerCtx)
 			workerWG.Add(cfg.workers)
 			for range cfg.workers {
 				go func() {
@@ -185,7 +203,10 @@ func parMapUnordered[T, U any](s Stream[T], fn func(context.Context, T) (U, erro
 							if !ok {
 								return
 							}
-							out, err := callSafe(innerCtx, fn, item)
+							out, err := callSafe(cbCtx, fn, item)
+							if err != nil && !isWorkerPanic(err) {
+								err = resolveErr(innerCtx, err)
+							}
 							if errors.Is(err, ErrSkip) {
 								continue
 							}
@@ -298,6 +319,7 @@ func parMapOrdered[T, U any](s Stream[T], fn func(context.Context, T) (U, error)
 				}
 			})
 
+			cbCtx := stripErrRouter(innerCtx)
 			workerWG.Add(cfg.workers)
 			for range cfg.workers {
 				go func() {
@@ -313,7 +335,10 @@ func parMapOrdered[T, U any](s Stream[T], fn func(context.Context, T) (U, error)
 							if !ok {
 								return
 							}
-							out, err := callSafe(innerCtx, fn, job.val)
+							out, err := callSafe(cbCtx, fn, job.val)
+							if err != nil && !isWorkerPanic(err) {
+								err = resolveErr(innerCtx, err)
+							}
 							res := orderedResult[U]{seq: job.seq}
 							switch {
 							case errors.Is(err, ErrSkip):

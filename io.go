@@ -86,6 +86,16 @@ func FromCSV(r io.Reader, opts ...CSVOption) Stream[[]string] {
 					if errors.Is(err, io.EOF) {
 						return
 					}
+					var parseErr *csv.ParseError
+					if errors.As(err, &parseErr) {
+						err = resolveErr(ctx, err)
+						if errors.Is(err, ErrSkip) {
+							continue
+						}
+						if errors.Is(err, ErrStop) {
+							return
+						}
+					}
 					yield(nil, err)
 					return
 				}

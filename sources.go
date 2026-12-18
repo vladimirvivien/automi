@@ -103,6 +103,7 @@ func FromSeq2[T any](seq iter.Seq2[T, error]) Stream[T] {
 					return
 				}
 				if err != nil {
+					err = resolveErr(ctx, err)
 					if errors.Is(err, ErrSkip) {
 						continue
 					}
@@ -129,19 +130,24 @@ func FromFunc[T any](next func(context.Context) (T, error)) Stream[T] {
 	}
 	return Stream[T]{seq: func(ctx context.Context) iter.Seq2[T, error] {
 		return func(yield func(T, error) bool) {
+			cbCtx := stripErrRouter(ctx)
 			for {
 				if err := ctx.Err(); err != nil {
 					var zero T
 					yield(zero, err)
 					return
 				}
-				v, err := next(ctx)
+				v, err := next(cbCtx)
 				if err != nil {
-					if errors.Is(err, io.EOF) || errors.Is(err, ErrStop) {
+					if errors.Is(err, io.EOF) {
 						return
 					}
+					err = resolveErr(ctx, err)
 					if errors.Is(err, ErrSkip) {
 						continue
+					}
+					if errors.Is(err, ErrStop) {
+						return
 					}
 					var zero T
 					yield(zero, err)
