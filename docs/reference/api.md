@@ -40,6 +40,7 @@ var (
 	ErrNilReader   = errors.New("automi: nil reader")
 	ErrNilWriter   = errors.New("automi: nil writer")
 	ErrCircuitOpen = errors.New("automi: circuit breaker open")
+	ErrInvalidRate = errors.New("automi: rate limit must be positive")
 )
 ```
 
@@ -89,6 +90,12 @@ func (s Stream[T]) Buffer(size int, opts ...BufferOption) Stream[T]
 func (s Stream[T]) BufferDrop(size int, onDrop func(T), opts ...BufferOption) Stream[T]
 func (s Stream[T]) RateLimit(perSec float64, opts ...RateOption) Stream[T]
 func (s Stream[T]) Debounce(d time.Duration) Stream[T]
+```
+
+### Error Routing Methods
+
+```go
+func (s Stream[T]) ErrorInto[E error](sink Sink[E]) Stream[T]
 ```
 
 ### Terminal Methods
@@ -146,6 +153,10 @@ func ToChan[T any](ch chan<- T, opts ...ChanOption) Sink[T]
 func ToFunc[T any](fn func(context.Context, T) error) Sink[T]
 func ToWriter[T ~[]byte | ~string](w io.Writer) Sink[T]
 func ToCSV(w io.Writer, opts ...CSVOption) Sink[[]string]
+func MapSink[In, Out any](fn func(In) Out, sink Sink[Out]) Sink[In]
+func StreamSink[T any](fn func(context.Context, Stream[T]) error) Sink[T]
+func BufferSink[T any](sink Sink[T], size int, opts ...BufferOption) Sink[T]
+func IsolateErrors[T any](sink Sink[T], onErr func(error)) Sink[T]
 ```
 
 ---

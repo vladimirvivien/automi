@@ -178,3 +178,7 @@ profileStep := automi.Do(fetchProfile).
     Chain `.Timeout(...)` and `.Retry(...)` **inside** `.CircuitBreaker(...)`, `.OnError(...)`, or `.Recover(...)` to control exact behavior:
     `Do(fn).Timeout(2*time.Second).Retry(3, 50*time.Millisecond).CircuitBreaker(5, 30*time.Second).OnError(sendToDLQ)`
     applies a 2-second deadline per attempt, retries transient errors and timeouts up to 3 times per item, trips the breaker only when retries are exhausted, and routes final failures to `OnError`.
+
+#### Composing `Step` Policies with `Stream.ErrorInto`
+
+When a pipeline mounts [upstream error routing](../reference/errors.md#errorinto-typed-auxiliary-error-routing) (`stream.ErrorInto(sink)`), per-item `Step` policies (`Timeout`, `Retry`, `CircuitBreaker`, `OnError`, `Recover`) still execute **first** inside `TryMap` or `ParMap`. Errors absorbed by `Retry`, replaced by `Recover`, or converted to `ErrSkip` by `OnError` stay inside the `Step`; only errors that escape the `Step` (such as exhausted retries or `ErrCircuitOpen`) reach matching `ErrorInto` sinks.

@@ -24,7 +24,7 @@ Writing concurrent pipelines in Go mixes tricky concurrency invariants directly 
 
 - **Compile-time type safety:** `Stream[T]` methods verify input and output types across every stage at compile time without reflection.
 - **Lazy iterator fusion:** `Filter`, `Map`, `TryMap`, `Scan`, `FlatMap`, `TryFlatMap`, `Take`, `TakeWhile`, `Drop`, `DropWhile`, `Dedup`, `Tap`, and `Through` compose directly over `iter.Seq2[T, error]` without spawning goroutines or allocating channels.
-- **Structured concurrency:** `ParMap`, `ParEach`, timed `Batch`, `Buffer`, `Debounce`, `Merge`, `Zip`, and `FanOut` manage bounded channels under a child `context.Context` and wait for every goroutine to exit before returning (`ParMap` with `Workers(1)` and no `BufferSize` runs inline without spawning goroutines).
+- **Structured concurrency:** `ParMap`, `ParEach`, timed `Batch`, `Buffer`, `Debounce`, `Merge`, `Zip`, `FanOut`, and `ErrorInto` manage bounded channels under a child `context.Context` and wait for every goroutine to exit before returning (`ParMap` with `Workers(1)` and no `BufferSize` runs inline without spawning goroutines).
 - **Thin source and sink seams:** `Source[T]`, `Sink[T]`, `SinkFunc[T]`, and `FromFunc` adapt local slices, channels, iterators, and files—plus external brokers, RPC streams, and database cursors—without adding third-party dependencies to `automi`.
 
 ## Installation
@@ -107,7 +107,7 @@ func main() {
 }
 ```
 
-`Do`, `Chain`, and `Then` compose fallible per-item work independently of execution mode. Passing `step` to `ParMap` fans items across four workers in input order, while bad rows route to `OnError` and return `nil` so healthy records keep moving. `Batch` emits a slice once two records accumulate or `200ms` pass idle, and `Into` blocks until the pipeline drains.
+`Do`, `Chain`, and `Then` compose fallible per-item work independently of execution mode. Passing `step` to `ParMap` fans items across four workers in input order, while bad rows route to `OnError` and return `nil` so healthy records keep moving. `Batch` emits a slice once two records accumulate or `200ms` pass idle, and `Into` blocks until the pipeline drains. To route typed errors across upstream stages into auxiliary sinks or secondary Automi pipelines (`MapSink`, `StreamSink`) without wrapping stream values, attach `stream.ErrorInto(sink)` before a terminal.
 
 For concurrent side-effect sinks without producing a downstream value, replace `Into` with `ParEach`:
 
@@ -180,13 +180,13 @@ All primitives live in the root `github.com/vladimirvivien/automi` package. See 
 
 | Category | Primitives |
 |---|---|
-| **Core Types & Sentinels** | `Stream[T]`, `Source[T]`, `Sink[T]`, `SinkFunc[T]`, `Pair[A, B]`, `ErrSkip`, `ErrStop`, `ErrNilSource`, `ErrNilSink`, `ErrNilFunc`, `ErrNilReader`, `ErrNilWriter`, `ErrCircuitOpen` |
+| **Core Types & Sentinels** | `Stream[T]`, `Source[T]`, `Sink[T]`, `SinkFunc[T]`, `Pair[A, B]`, `ErrSkip`, `ErrStop`, `ErrNilSource`, `ErrNilSink`, `ErrNilFunc`, `ErrNilReader`, `ErrNilWriter`, `ErrCircuitOpen`, `ErrInvalidRate` |
 | **Sources (`From*`)** | `From`, `FromSlice`, `FromChan`, `FromSeq`, `FromSeq2`, `FromFunc`, `FromCSV` (`Comma`, `SkipHeader`), `FromLines` (`MaxLineSize`), `FromReader` |
 | **Fused Sync Methods** | `Filter`, `Take`, `TakeWhile`, `Drop`, `DropWhile`, `Dedup`, `Tap`, `Map`, `Scan`, `TryMap`, `FlatMap`, `TryFlatMap`, `Through` |
 | **Steps & Resilience (`Step[In, Out]`)** | `Do`, `DoErr`, `Chain`, `.Then`, `.Run`, `.Timeout`, `.Retry` (`Jitter`, `MaxDelay`, `Multiplier`, `RetryIf`), `.CircuitBreaker`, `.OnError`, `.Recover` |
-| **Concurrent & Flow** | `ParMap` (`Workers`, `Ordered`, `BufferSize`; `Workers(1)` runs inline unless `BufferSize` is set), `ParEach`, `Batch` (`MaxSize`, `MaxWait`), `Buffer` / `BufferDrop` (`Block`, `DropOldest`, `DropNewest`), `RateLimit` (`Burst`), `Debounce` |
+| **Concurrent, Flow & Error Routing** | `ParMap` (`Workers`, `Ordered`, `BufferSize`; `Workers(1)` runs inline unless `BufferSize` is set), `ParEach`, `Batch` (`MaxSize`, `MaxWait`), `Buffer` / `BufferDrop` (`Block`, `DropOldest`, `DropNewest`), `RateLimit` (`Burst`), `Debounce`, `ErrorInto` |
 | **Combinators** | `Concat`, `Merge`, `Zip`, `FanOut` |
-| **Sinks (`To*`) & Terminals** | `ToSlice`, `ToChan` (`CloseOnDone`), `ToFunc`, `ToWriter`, `ToCSV`, `Discard`, `Into`, `Collect`, `First`, `Count`, `Each`, `ParEach`, `All`, `Reduce`, `GroupBy` |
+| **Sinks (`To*`), Wrappers & Terminals** | `ToSlice`, `ToChan` (`CloseOnDone`), `ToFunc`, `ToWriter`, `ToCSV`, `Discard`, `MapSink`, `StreamSink`, `BufferSink`, `IsolateErrors`, `Into`, `Collect`, `First`, `Count`, `Each`, `ParEach`, `All`, `Reduce`, `GroupBy` |
 
 *Note: `Batch` and `Zip` are package-level functions alongside `Concat`, `Merge`, and `FanOut` because Go's generic type rules disallow methods on `Stream[T]` whose return type instantiates `Stream` with a composite or generic wrapper of `T` (`Stream[[]T]` or `Stream[Pair[T, U]]`).*
 

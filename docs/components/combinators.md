@@ -83,3 +83,17 @@ err := automi.FanOut(ctx, events,
 	automi.ToChan(metricsCh, automi.CloseOnDone()),
 )
 ```
+
+To keep a slow or failing observer sink from blocking or canceling primary sinks without changing `FanOut`'s variadic signature, wrap the observer with `BufferSink` and `IsolateErrors`:
+
+```go
+observer := automi.BufferSink(
+	automi.IsolateErrors(automi.ToFunc(pushMetrics), func(err error) {
+		slog.Warn("metrics observer failed", "err", err)
+	}),
+	64,
+	automi.DropOldest(),
+)
+
+err := automi.FanOut(ctx, events, automi.ToFunc(writeDatabase), observer)
+```

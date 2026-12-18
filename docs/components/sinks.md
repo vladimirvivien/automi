@@ -65,6 +65,57 @@ err := stream.Tap(recordMetric).Into(ctx, automi.Discard[Event]())
 
 ---
 
+## Sink Adapters and Wrappers
+
+Compose adapters and wrappers around any `Sink[T]` to reuse typed destinations with `ErrorInto` or harden sibling sinks in `FanOut`:
+
+### `MapSink`
+
+`MapSink[In, Out any](fn func(In) Out, sink Sink[Out]) Sink[In]` transforms each item before forwarding to `sink`, adapting typed sinks such as `ToCSV` or `ToWriter` for `ErrorInto` error types. Returns `ErrNilFunc` or `ErrNilSink` on `nil` inputs.
+
+```go
+badRows := automi.MapSink(func(e *csv.ParseError) []string {
+	return []string{strconv.Itoa(e.Line), strconv.Itoa(e.Column), e.Err.Error()}
+}, automi.ToCSV(badRowsFile))
+
+err := automi.FromCSV(r, automi.SkipHeader()).
+	ErrorInto(badRows).
+	Into(ctx, dbSink)
+```
+
+### `StreamSink`
+
+`StreamSink[T any](fn func(context.Context, Stream[T]) error) Sink[T]` turns a secondary Automi pipeline directly into a `Sink[T]` without touching `iter.Seq2`. Returns `ErrNilFunc` when `fn == nil`.
+
+```go
+errBatchSink := automi.StreamSink(func(ctx context.Context, errs automi.Stream[error]) error {
+	return automi.Batch(errs.RateLimit(50, automi.Burst(10)), automi.MaxSize(64)).
+		Into(ctx, dlqBatchSink)
+})
+
+err := stream.ErrorInto(errBatchSink).Into(ctx, primarySink)
+```
+
+### `BufferSink`
+
+`BufferSink[T any](sink Sink[T], size int, opts ...BufferOption) Sink[T]` decouples slow or bursty delivery to `sink` using `Block` (default), `DropOldest`, or `DropNewest` overflow behavior. Passing `nil` returns `ErrNilSink`.
+
+### `IsolateErrors`
+
+`IsolateErrors[T any](sink Sink[T], onErr func(error)) Sink[T]` runs `sink` and routes any sink-owned failure to `onErr` while draining remaining items cleanly. In `FanOut`, healthy sibling sinks keep receiving items; in `ErrorInto`, the primary stream keeps running even if an error sink fails. `ErrNilSink`, upstream stream errors, and parent `ctx.Err()` are preserved.
+
+```go
+isolatedLog := automi.BufferSink(
+	automi.IsolateErrors(automi.ToFunc(writeAuditLog), func(err error) {
+		slog.Warn("audit sink dropped failure", "err", err)
+	}),
+	256,
+	automi.DropOldest(),
+)
+```
+
+---
+
 ## Terminal Methods on `Stream[T]`
 
 ### `Into`

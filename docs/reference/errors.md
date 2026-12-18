@@ -12,10 +12,7 @@
 | `ErrNilReader` | `"automi: nil reader"` | `FromCSV(nil)`, `FromLines(nil)`, `FromReader(nil, ...)` |
 | `ErrNilWriter` | `"automi: nil writer"` | `ToCSV(nil)`, `ToWriter(nil)` |
 | `ErrCircuitOpen` | `"automi: circuit breaker open"` | `Step.CircuitBreaker` while the breaker is open or a single half-open probe is already active |
-
-Additional validation errors:
-
-- `RateLimit(perSec)` with `perSec <= 0` emits `"automi: rate limit must be positive"`.
+| `ErrInvalidRate` | `"automi: rate limit must be positive"` | `RateLimit(perSec)` with `perSec <= 0` |
 
 ## `ErrSkip` Contract
 
@@ -53,6 +50,18 @@ automi: worker panic: <recovered value>
 ```
 
 Concurrent stages then cancel their child context, await sibling worker exit, and deliver the panic error to the terminal caller. `Step.CircuitBreaker` also guards half-open probe state with a `defer` so a panic during a probe re-opens the breaker rather than leaving probes permanently blocked.
+
+## `ErrorInto` Typed Auxiliary Error Routing
+
+`(s Stream[T]) ErrorInto[E error](sink Sink[E]) Stream[T]` attaches a typed auxiliary sink that intercepts recoverable per-item errors across stages upstream of `ErrorInto` while keeping the main `Stream[T]` pure:
+
+- **Typed triage and stacking (`errors.As`):** Each `ErrorInto` matches errors of type `E` (including wrapped errors via `errors.As`). Stack multiple `ErrorInto` mounts from specific to general (such as `Sink[*csv.ParseError]`, then `Sink[*ValidationErr]`, and optionally `Sink[error]` as a catch-all); the first matching sink receives the error on its bounded serialized channel (`cap 16`, race-free across `ParMap` workers) and the producing stage continues via `ErrSkip`. Unmatched errors continue fail-fast.
+- **Upstream scoping and `Step` precedence:** `ErrorInto` governs only stages upstream of its mount point. Inside a stage, `Step` policies (`Timeout`, `Retry`, `CircuitBreaker`, `OnError`, `Recover`) run first; only errors that escape the `Step` reach `ErrorInto`.
+- **Routable stages vs. fail-fast boundaries:**
+  - **Routed per-item errors:** `FromCSV` data-row `*csv.ParseError`, `FromFunc`, `FromSeq2`, `TryMap`, `TryFlatMap`, and `ParMap` (serial, unordered, and `Ordered()`, advancing sequence tracking like `ErrSkip`).
+  - **Always fail-fast (never routed or suppressed):** wiring errors (`ErrNilSource`, `ErrNilSink`, `ErrNilFunc`, `ErrNilReader`, `ErrNilWriter`, `ErrInvalidRate`), worker panics (`ParMap`), parent context cancellation (`ctx.Err()`), `FromCSV` header errors under `SkipHeader()`, and unresumable I/O read failures (`FromReader`, `FromLines`, non-parse `FromCSV` errors).
+- **Nested-stream isolation:** User callbacks (`TryMap`, `TryFlatMap`, `ParMap`, `FromFunc`) execute with the internal router context cleared so independent pipelines created inside a callback fail fast normally instead of being hijacked by an outer `ErrorInto`.
+- **Lifecycle, flush, isolation, and error budgets:** On clean completion or upstream error, `ErrorInto` closes its error channel and waits for `sink` to drain so `MapSink` and `StreamSink` pipelines flush pending items (`Batch`, `ToCSV`). Any non-nil error returned by `sink` cancels the main stream and is returned unless wrapped with `IsolateErrors` (or `BufferSink` to shed overflow). If `sink` exits cleanly early (such as `errs.Take(n)`), subsequent routed errors return `ErrStop` to stop the main stream cleanly as an error budget. Early downstream termination (`Take`, `break` in `All`) cancels and drains `sink` immediately with zero leaked goroutines.
 
 ## Context Normalization and Cancellation Guarantees
 
