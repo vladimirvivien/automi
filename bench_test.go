@@ -214,3 +214,37 @@ func BenchmarkDedup(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkTryMapHappyPath(b *testing.B) {
+	data := makeBenchData(10000)
+	ctx := b.Context()
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for b.Loop() {
+		err := automi.FromSlice(data).
+			TryMap(func(_ context.Context, n int) (int, error) { return n * 2, nil }).
+			Into(ctx, automi.Discard[int]())
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkTryMapWithErrorIntoHappyPath(b *testing.B) {
+	data := makeBenchData(10000)
+	ctx := b.Context()
+	errSink := automi.Discard[error]()
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for b.Loop() {
+		err := automi.FromSlice(data).
+			TryMap(func(_ context.Context, n int) (int, error) { return n * 2, nil }).
+			ErrorInto(errSink).
+			Into(ctx, automi.Discard[int]())
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
