@@ -46,9 +46,7 @@ func (e *tempFailure) Temporary() bool { return true }
 
 func TestErrorIntoTypedMatching(t *testing.T) {
 	t.Run("routes *csv.ParseError via MapSink to ToCSV while healthy rows flow", func(t *testing.T) {
-		csvData := "id,val\n1,10\n2,bad,extra\n3,30\n\"unterminated,40\n"
-		// Use a separate valid trailing row in a well-formed parse error case (wrong field count).
-		csvData = "id,val\n1,10\n2,bad,extra\n3,30\n4\n5,50\n"
+		csvData := "id,val\n1,10\n2,bad,extra\n3,30\n4\n5,50\n"
 
 		var parseErrCSV bytes.Buffer
 		errSink := automi.MapSink(func(e *csv.ParseError) []string {
@@ -743,8 +741,9 @@ func TestErrorIntoLifecycleFlushIsolationBudgetAndLeaks(t *testing.T) {
 		})
 	})
 
-	t.Run("early downstream exit cancels auxiliary sink immediately without goroutine leaks", func(t *testing.T) {
+	t.Run("early downstream exit flushes queued errors and parent cancel unblocks sink without leaks", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
+			var errs []error
 			got, err := automi.FromSlice([]int{1, 2, 3, 4, 5, 6}).
 				TryMap(func(_ context.Context, n int) (int, error) {
 					if n == 2 {
@@ -752,10 +751,7 @@ func TestErrorIntoLifecycleFlushIsolationBudgetAndLeaks(t *testing.T) {
 					}
 					return n, nil
 				}).
-				ErrorInto(automi.ToFunc(func(ctx context.Context, _ error) error {
-					<-ctx.Done()
-					return ctx.Err()
-				})).
+				ErrorInto(automi.ToSlice(&errs)).
 				Take(2).
 				Collect(t.Context())
 			if err != nil {
@@ -763,6 +759,42 @@ func TestErrorIntoLifecycleFlushIsolationBudgetAndLeaks(t *testing.T) {
 			}
 			if want := []int{1, 3}; !slices.Equal(got, want) {
 				t.Fatalf("got = %v, want %v", got, want)
+			}
+			if len(errs) != 1 || errs[0].Error() != "skip-2" {
+				t.Fatalf("errs = %v, want [skip-2]", errs)
+			}
+		})
+
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			sinkEntered := make(chan struct{})
+			done := make(chan struct{})
+			var runErr error
+
+			go func() {
+				defer close(done)
+				_, runErr = automi.FromSlice([]int{1, 2}).
+					TryMap(func(_ context.Context, _ int) (int, error) {
+						return 0, errors.New("trigger")
+					}).
+					ErrorInto(automi.ToFunc(func(sctx context.Context, _ error) error {
+						select {
+						case <-sinkEntered:
+						default:
+							close(sinkEntered)
+						}
+						<-sctx.Done()
+						return sctx.Err()
+					})).
+					Collect(ctx)
+			}()
+
+			<-sinkEntered
+			cancel()
+			<-done
+
+			if !errors.Is(runErr, context.Canceled) {
+				t.Fatalf("Collect() err = %v, want context.Canceled", runErr)
 			}
 		})
 
@@ -780,6 +812,9 @@ func TestErrorIntoLifecycleFlushIsolationBudgetAndLeaks(t *testing.T) {
 			Collect(t.Context())
 		if err != nil {
 			t.Fatalf("Collect() err = %v", err)
+		}
+		if len(errs) != 1 {
+			t.Fatalf("errs = %v, want 1 flushed error", errs)
 		}
 		if got := runtime.NumGoroutine(); got > base+1 {
 			t.Fatalf("goroutines leaked: before=%d after=%d", base, got)

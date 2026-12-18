@@ -172,7 +172,6 @@ func (s Stream[T]) ErrorInto[E error](sink Sink[E]) Stream[T] {
 
 			if downstreamOut {
 				close(errCh)
-				cancel()
 				sinkWG.Wait()
 				return
 			}
