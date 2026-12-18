@@ -256,4 +256,109 @@ func TestFanOut(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("IsolateErrors keeps sibling sinks healthy when one sink fails", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			errObserver := errors.New("observer failed")
+			var (
+				primary  []int
+				recorded error
+			)
+			failingObserver := automi.ToFunc(func(_ context.Context, v int) error {
+				if v == 2 {
+					return errObserver
+				}
+				return nil
+			})
+
+			err := automi.FanOut(
+				t.Context(),
+				automi.FromSlice([]int{1, 2, 3, 4}),
+				automi.ToSlice(&primary),
+				automi.IsolateErrors(failingObserver, func(e error) {
+					recorded = e
+				}),
+			)
+			if err != nil {
+				t.Fatalf("FanOut() err = %v, want nil", err)
+			}
+			if want := []int{1, 2, 3, 4}; !slices.Equal(primary, want) {
+				t.Fatalf("primary = %v, want %v", primary, want)
+			}
+			if !errors.Is(recorded, errObserver) {
+				t.Fatalf("recorded = %v, want errObserver", recorded)
+			}
+		})
+	})
+
+	t.Run("BufferSink DropOldest prevents slow observer from stalling primary sink", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var (
+				primaryMu sync.Mutex
+				primary   []int
+				slowMu    sync.Mutex
+				slow      []int
+			)
+			allPrimarySeen := make(chan struct{})
+			slowGate := make(chan struct{})
+
+			const total = 40
+			items := make([]int, total)
+			for i := range items {
+				items[i] = i + 1
+			}
+
+			var fanErr error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				fanErr = automi.FanOut(
+					t.Context(),
+					automi.FromSlice(items),
+					automi.ToFunc(func(_ context.Context, v int) error {
+						primaryMu.Lock()
+						primary = append(primary, v)
+						n := len(primary)
+						primaryMu.Unlock()
+						if n == total {
+							close(allPrimarySeen)
+						}
+						return nil
+					}),
+					automi.BufferSink(
+						automi.ToFunc(func(ctx context.Context, v int) error {
+							select {
+							case <-slowGate:
+							case <-ctx.Done():
+								return ctx.Err()
+							}
+							slowMu.Lock()
+							slow = append(slow, v)
+							slowMu.Unlock()
+							return nil
+						}),
+						2,
+						automi.DropOldest(),
+					),
+				)
+			}()
+
+			<-allPrimarySeen
+			close(slowGate)
+			<-done
+
+			if fanErr != nil {
+				t.Fatalf("FanOut() err = %v", fanErr)
+			}
+			if !slices.Equal(primary, items) {
+				t.Fatalf("primary len = %d, want %d", len(primary), total)
+			}
+			slowMu.Lock()
+			gotSlowLen := len(slow)
+			slowMu.Unlock()
+			if gotSlowLen >= total {
+				t.Fatalf("expected BufferSink DropOldest to drop items while slow sink blocked; got %d", gotSlowLen)
+			}
+		})
+	})
 }

@@ -44,7 +44,8 @@ func resetTimer(t **time.Timer, d time.Duration) <-chan time.Time {
 	return (*t).C
 }
 
-var errInvalidRate = errors.New("automi: rate limit must be positive")
+// ErrInvalidRate indicates a non-positive rate was passed to RateLimit.
+var ErrInvalidRate = errors.New("automi: rate limit must be positive")
 
 type overflowMode uint8
 
@@ -277,7 +278,7 @@ func Burst(n int) RateOption {
 // RateLimit paces stream emission to at most perSec items per second using a token bucket.
 func (s Stream[T]) RateLimit(perSec float64, opts ...RateOption) Stream[T] {
 	if perSec <= 0 {
-		return errStream[T](errInvalidRate)
+		return errStream[T](ErrInvalidRate)
 	}
 	cfg := rateConfig{burst: 1}
 	for _, opt := range opts {

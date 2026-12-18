@@ -155,8 +155,8 @@ func TestRateLimit(t *testing.T) {
 
 	t.Run("non-positive rate returns error", func(t *testing.T) {
 		_, err := automi.FromSlice([]int{1}).RateLimit(0).Collect(t.Context())
-		if err == nil {
-			t.Fatal("expected error for non-positive rate")
+		if !errors.Is(err, automi.ErrInvalidRate) {
+			t.Fatalf("RateLimit(0) err = %v, want ErrInvalidRate", err)
 		}
 	})
 }

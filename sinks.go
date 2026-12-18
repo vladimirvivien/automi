@@ -103,3 +103,96 @@ func Discard[T any]() Sink[T] {
 		return nil
 	})
 }
+
+// MapSink transforms each incoming element with fn before delivering it to sink.
+func MapSink[In, Out any](fn func(In) Out, sink Sink[Out]) Sink[In] {
+	return SinkFunc[In](func(ctx context.Context, seq iter.Seq2[In, error]) error {
+		if fn == nil {
+			return ErrNilFunc
+		}
+		if sink == nil {
+			return ErrNilSink
+		}
+		return FromSeq2(seq).Map(fn).Into(ctx, sink)
+	})
+}
+
+// StreamSink adapts a pipeline function consuming a Stream into a Sink.
+func StreamSink[T any](fn func(context.Context, Stream[T]) error) Sink[T] {
+	return SinkFunc[T](func(ctx context.Context, seq iter.Seq2[T, error]) error {
+		if fn == nil {
+			return ErrNilFunc
+		}
+		return fn(ctx, FromSeq2(seq))
+	})
+}
+
+// BufferSink decouples upstream delivery to sink with a bounded buffer of size.
+// Use DropOldest or DropNewest to prevent slow sinks from stalling FanOut or ErrorInto.
+func BufferSink[T any](sink Sink[T], size int, opts ...BufferOption) Sink[T] {
+	return SinkFunc[T](func(ctx context.Context, seq iter.Seq2[T, error]) error {
+		if sink == nil {
+			return ErrNilSink
+		}
+		return FromSeq2(seq).Buffer(size, opts...).Into(ctx, sink)
+	})
+}
+
+// IsolateErrors wraps sink so errors returned by sink are passed to onErr (if non-nil)
+// and suppressed while remaining items are drained, keeping sibling sinks in FanOut
+// and upstream stages in ErrorInto running. Passing a nil sink returns ErrNilSink;
+// upstream stream errors and parent context cancellation are not suppressed.
+func IsolateErrors[T any](sink Sink[T], onErr func(error)) Sink[T] {
+	return SinkFunc[T](func(ctx context.Context, seq iter.Seq2[T, error]) error {
+		if sink == nil {
+			return ErrNilSink
+		}
+		next, stop := iter.Pull2(seq)
+		defer stop()
+
+		var upstreamErr error
+		var exhausted bool
+		pullSeq := func(yield func(T, error) bool) {
+			for {
+				v, err, ok := next()
+				if !ok {
+					exhausted = true
+					return
+				}
+				if err != nil {
+					upstreamErr = err
+					exhausted = true
+					yield(v, err)
+					return
+				}
+				if !yield(v, nil) {
+					return
+				}
+			}
+		}
+
+		err := sink.Consume(ctx, pullSeq)
+		if err == nil {
+			return nil
+		}
+		if upstreamErr != nil && errors.Is(err, upstreamErr) {
+			return err
+		}
+		if cerr := ctx.Err(); cerr != nil && errors.Is(err, cerr) {
+			return err
+		}
+		if onErr != nil {
+			onErr(err)
+		}
+		for !exhausted {
+			_, uerr, ok := next()
+			if !ok {
+				break
+			}
+			if uerr != nil {
+				return uerr
+			}
+		}
+		return nil
+	})
+}
