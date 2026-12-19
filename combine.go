@@ -2,7 +2,6 @@ package automi
 
 import (
 	"context"
-	"errors"
 	"iter"
 	"sync"
 )
@@ -142,95 +141,4 @@ func Zip[A, B any](a Stream[A], b Stream[B]) Stream[Pair[A, B]] {
 			}
 		}
 	}}
-}
-
-// FanOut broadcasts every element from s into all provided sinks concurrently.
-// A non-nil error from the upstream stream or any sink cancels all siblings and returns the error.
-func FanOut[T any](ctx context.Context, s Stream[T], sinks ...Sink[T]) error {
-	ctx = normalizeCtx(ctx)
-	for _, sink := range sinks {
-		if sink == nil {
-			return ErrNilSink
-		}
-	}
-	switch len(sinks) {
-	case 0:
-		return s.Into(ctx, Discard[T]())
-	case 1:
-		return s.Into(ctx, sinks[0])
-	}
-
-	innerCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	chs := make([]chan T, len(sinks))
-	doneChs := make([]chan struct{}, len(sinks))
-	for i := range sinks {
-		chs[i] = make(chan T, 16)
-		doneChs[i] = make(chan struct{})
-	}
-
-	var (
-		mu       sync.Mutex
-		firstErr error
-	)
-	recordErr := func(err error) {
-		if err == nil {
-			return
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		if firstErr == nil || (errors.Is(firstErr, context.Canceled) && !errors.Is(err, context.Canceled)) {
-			firstErr = err
-		}
-	}
-
-	var wg sync.WaitGroup
-	for i, sink := range sinks {
-		wg.Add(1)
-		go func(sink Sink[T], ch <-chan T, done chan struct{}) {
-			defer wg.Done()
-			defer close(done)
-			if err := sink.Consume(innerCtx, FromChan(ch).iter(innerCtx)); err != nil {
-				recordErr(err)
-				cancel()
-			}
-		}(sink, chs[i], doneChs[i])
-	}
-
-	func() {
-		defer func() {
-			for _, ch := range chs {
-				close(ch)
-			}
-		}()
-
-		for v, err := range s.iter(innerCtx) {
-			if err != nil {
-				recordErr(err)
-				cancel()
-				return
-			}
-			active := 0
-			for i := range chs {
-				select {
-				case chs[i] <- v:
-					active++
-				case <-doneChs[i]:
-				case <-innerCtx.Done():
-					recordErr(innerCtx.Err())
-					return
-				}
-			}
-			if active == 0 {
-				return
-			}
-		}
-	}()
-
-	wg.Wait()
-
-	mu.Lock()
-	defer mu.Unlock()
-	return firstErr
 }

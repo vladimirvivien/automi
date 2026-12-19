@@ -45,13 +45,15 @@ func (e *tempFailure) Error() string   { return e.msg }
 func (e *tempFailure) Temporary() bool { return true }
 
 func TestErrorIntoTypedMatching(t *testing.T) {
-	t.Run("routes *csv.ParseError via MapSink to ToCSV while healthy rows flow", func(t *testing.T) {
+	t.Run("routes *csv.ParseError via SinkStream to ToCSV while healthy rows flow", func(t *testing.T) {
 		csvData := "id,val\n1,10\n2,bad,extra\n3,30\n4\n5,50\n"
 
 		var parseErrCSV bytes.Buffer
-		errSink := automi.MapSink(func(e *csv.ParseError) []string {
-			return []string{strconv.Itoa(e.Line), e.Err.Error()}
-		}, automi.ToCSV(&parseErrCSV))
+		errSink := automi.SinkStream(func(ctx context.Context, errs automi.Stream[*csv.ParseError]) error {
+			return errs.Map(func(e *csv.ParseError) []string {
+				return []string{strconv.Itoa(e.Line), e.Err.Error()}
+			}).Into(ctx, automi.ToCSV(&parseErrCSV))
+		})
 
 		got, err := automi.FromCSV(strings.NewReader(csvData), automi.SkipHeader()).
 			ErrorInto(errSink).
@@ -76,7 +78,7 @@ func TestErrorIntoTypedMatching(t *testing.T) {
 		}
 	})
 
-	t.Run("routes wrapped *validationErr to slog ToFunc and StreamSink Batch", func(t *testing.T) {
+	t.Run("routes wrapped *validationErr to slog ToFunc and SinkStream Batch", func(t *testing.T) {
 		var logBuf bytes.Buffer
 		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
 
@@ -105,7 +107,7 @@ func TestErrorIntoTypedMatching(t *testing.T) {
 		}
 
 		var batches [][]*validationErr
-		batchSink := automi.StreamSink(func(ctx context.Context, errs automi.Stream[*validationErr]) error {
+		batchSink := automi.SinkStream(func(ctx context.Context, errs automi.Stream[*validationErr]) error {
 			return automi.Batch(errs, automi.MaxSize(2)).Into(ctx, automi.ToSlice(&batches))
 		})
 		got, err = automi.FromSlice([]string{"a", "bad1", "bad2", "bad3", "b"}).
@@ -118,7 +120,7 @@ func TestErrorIntoTypedMatching(t *testing.T) {
 			ErrorInto(batchSink).
 			Collect(t.Context())
 		if err != nil {
-			t.Fatalf("Collect() with StreamSink err = %v", err)
+			t.Fatalf("Collect() with SinkStream err = %v", err)
 		}
 		if want := []string{"a", "b"}; !slices.Equal(got, want) {
 			t.Fatalf("got = %v, want %v", got, want)
@@ -532,7 +534,7 @@ func TestErrorIntoGuardrailsAndFailFastBoundaries(t *testing.T) {
 func TestErrorIntoLifecycleFlushIsolationBudgetAndLeaks(t *testing.T) {
 	t.Run("flushes partial error batch cleanly before Into returns", func(t *testing.T) {
 		var batches [][]error
-		errSink := automi.StreamSink(func(ctx context.Context, errs automi.Stream[error]) error {
+		errSink := automi.SinkStream(func(ctx context.Context, errs automi.Stream[error]) error {
 			return automi.Batch(errs, automi.MaxSize(100)).Into(ctx, automi.ToSlice(&batches))
 		})
 
@@ -584,7 +586,7 @@ func TestErrorIntoLifecycleFlushIsolationBudgetAndLeaks(t *testing.T) {
 		})
 	})
 
-	t.Run("IsolateErrors keeps main pipeline running when auxiliary error sink fails", func(t *testing.T) {
+	t.Run("SinkIsolate keeps main pipeline running when auxiliary error sink fails", func(t *testing.T) {
 		errSinkFail := errors.New("dlq unavailable")
 		var isolated atomic.Int32
 		failingErrSink := automi.ToFunc(func(_ context.Context, _ error) error {
@@ -598,7 +600,7 @@ func TestErrorIntoLifecycleFlushIsolationBudgetAndLeaks(t *testing.T) {
 				}
 				return n, nil
 			}).
-			ErrorInto(automi.IsolateErrors(failingErrSink, func(e error) {
+			ErrorInto(automi.SinkIsolate(failingErrSink, func(e error) {
 				if errors.Is(e, errSinkFail) {
 					isolated.Add(1)
 				}
@@ -615,7 +617,7 @@ func TestErrorIntoLifecycleFlushIsolationBudgetAndLeaks(t *testing.T) {
 		}
 	})
 
-	t.Run("BufferSink DropOldest keeps slow error sink from stalling main pipeline", func(t *testing.T) {
+	t.Run("SinkStream BufferDrop DropOldest keeps slow error sink from stalling main pipeline", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			var (
 				mainMu   sync.Mutex
@@ -643,17 +645,19 @@ func TestErrorIntoLifecycleFlushIsolationBudgetAndLeaks(t *testing.T) {
 						}
 						return n, nil
 					}).
-					ErrorInto(automi.BufferSink(automi.ToFunc(func(ctx context.Context, e error) error {
-						select {
-						case <-slowGate:
-						case <-ctx.Done():
-							return ctx.Err()
-						}
-						slowMu.Lock()
-						slowGot = append(slowGot, e)
-						slowMu.Unlock()
-						return nil
-					}), 2, automi.DropOldest())).
+					ErrorInto(automi.SinkStream(func(ctx context.Context, errs automi.Stream[error]) error {
+						return errs.BufferDrop(2, nil, automi.DropOldest()).Into(ctx, automi.ToFunc(func(ctx context.Context, e error) error {
+							select {
+							case <-slowGate:
+							case <-ctx.Done():
+								return ctx.Err()
+							}
+							slowMu.Lock()
+							slowGot = append(slowGot, e)
+							slowMu.Unlock()
+							return nil
+						}))
+					})).
 					Into(t.Context(), automi.ToFunc(func(_ context.Context, v int) error {
 						mainMu.Lock()
 						mainGot = append(mainGot, v)
@@ -686,7 +690,7 @@ func TestErrorIntoLifecycleFlushIsolationBudgetAndLeaks(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			var recorded []error
 			budgetReached := make(chan struct{})
-			budgetSink := automi.StreamSink(func(ctx context.Context, errs automi.Stream[error]) error {
+			budgetSink := automi.SinkStream(func(ctx context.Context, errs automi.Stream[error]) error {
 				err := errs.Take(2).Into(ctx, automi.ToSlice(&recorded))
 				close(budgetReached)
 				return err

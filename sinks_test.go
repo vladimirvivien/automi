@@ -1,10 +1,10 @@
 package automi_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"iter"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,76 +15,10 @@ import (
 	"github.com/vladimirvivien/automi"
 )
 
-func TestMapSink(t *testing.T) {
-	t.Run("transforms items into ToCSV, ToWriter, and ToSlice", func(t *testing.T) {
-		var csvBuf bytes.Buffer
-		err := automi.FromSlice([]int{1, 2, 3}).Into(
-			t.Context(),
-			automi.MapSink(func(n int) []string {
-				return []string{strconv.Itoa(n), strconv.Itoa(n * 10)}
-			}, automi.ToCSV(&csvBuf)),
-		)
-		if err != nil {
-			t.Fatalf("MapSink(ToCSV) err = %v", err)
-		}
-		if want := "1,10\n2,20\n3,30\n"; csvBuf.String() != want {
-			t.Fatalf("csv = %q, want %q", csvBuf.String(), want)
-		}
-
-		var textBuf strings.Builder
-		err = automi.FromSlice([]int{7, 8}).Into(
-			t.Context(),
-			automi.MapSink(func(n int) string {
-				return strconv.Itoa(n) + ";"
-			}, automi.ToWriter[string](&textBuf)),
-		)
-		if err != nil {
-			t.Fatalf("MapSink(ToWriter) err = %v", err)
-		}
-		if want := "7;8;"; textBuf.String() != want {
-			t.Fatalf("text = %q, want %q", textBuf.String(), want)
-		}
-
-		var out []string
-		err = automi.FromSlice([]int{4, 5}).Into(
-			t.Context(),
-			automi.MapSink(strconv.Itoa, automi.ToSlice(&out)),
-		)
-		if err != nil {
-			t.Fatalf("MapSink(ToSlice) err = %v", err)
-		}
-		if want := []string{"4", "5"}; !slices.Equal(out, want) {
-			t.Fatalf("out = %v, want %v", out, want)
-		}
-	})
-
-	t.Run("returns ErrNilFunc and ErrNilSink", func(t *testing.T) {
-		var out []string
-		if err := automi.FromSlice([]int{1}).Into(t.Context(), automi.MapSink[int, string](nil, automi.ToSlice(&out))); !errors.Is(err, automi.ErrNilFunc) {
-			t.Fatalf("MapSink(nil fn) err = %v, want ErrNilFunc", err)
-		}
-		if err := automi.FromSlice([]int{1}).Into(t.Context(), automi.MapSink(strconv.Itoa, nil)); !errors.Is(err, automi.ErrNilSink) {
-			t.Fatalf("MapSink(nil sink) err = %v, want ErrNilSink", err)
-		}
-	})
-
-	t.Run("propagates upstream error", func(t *testing.T) {
-		errBoom := errors.New("upstream boom")
-		var out []string
-		err := automi.FromFunc(func(context.Context) (int, error) { return 0, errBoom }).Into(
-			t.Context(),
-			automi.MapSink(strconv.Itoa, automi.ToSlice(&out)),
-		)
-		if !errors.Is(err, errBoom) {
-			t.Fatalf("MapSink() err = %v, want errBoom", err)
-		}
-	})
-}
-
-func TestStreamSink(t *testing.T) {
+func TestSinkStream(t *testing.T) {
 	t.Run("runs secondary pipeline into typed sink", func(t *testing.T) {
 		var batches [][]int
-		sink := automi.StreamSink(func(ctx context.Context, s automi.Stream[int]) error {
+		sink := automi.SinkStream(func(ctx context.Context, s automi.Stream[int]) error {
 			return automi.Batch(
 				s.Filter(func(n int) bool { return n%2 == 0 }).Map(func(n int) int { return n * 10 }),
 				automi.MaxSize(2),
@@ -92,177 +26,56 @@ func TestStreamSink(t *testing.T) {
 		})
 
 		if err := automi.FromSlice([]int{1, 2, 3, 4, 5, 6}).Into(t.Context(), sink); err != nil {
-			t.Fatalf("StreamSink() err = %v", err)
+			t.Fatalf("SinkStream() err = %v", err)
 		}
 		if len(batches) != 2 || !slices.Equal(batches[0], []int{20, 40}) || !slices.Equal(batches[1], []int{60}) {
 			t.Fatalf("batches = %v, want [[20 40] [60]]", batches)
 		}
 	})
 
+	t.Run("replaces map and buffer sink adapters via Map and BufferDrop", func(t *testing.T) {
+		var out []string
+		err := automi.FromSlice([]int{1, 2, 3}).Into(
+			t.Context(),
+			automi.SinkStream(func(ctx context.Context, s automi.Stream[int]) error {
+				return s.Map(strconv.Itoa).Buffer(2, automi.Block()).Into(ctx, automi.ToSlice(&out))
+			}),
+		)
+		if err != nil || !slices.Equal(out, []string{"1", "2", "3"}) {
+			t.Fatalf("SinkStream(Map+Buffer) = (%v, %v)", out, err)
+		}
+	})
+
 	t.Run("returns ErrNilFunc and propagates errors and cancellation", func(t *testing.T) {
-		if err := automi.FromSlice([]int{1}).Into(t.Context(), automi.StreamSink[int](nil)); !errors.Is(err, automi.ErrNilFunc) {
-			t.Fatalf("StreamSink(nil) err = %v, want ErrNilFunc", err)
+		if err := automi.FromSlice([]int{1}).Into(t.Context(), automi.SinkStream[int](nil)); !errors.Is(err, automi.ErrNilFunc) {
+			t.Fatalf("SinkStream(nil) err = %v, want ErrNilFunc", err)
 		}
 
 		errSink := errors.New("secondary failed")
-		err := automi.FromSlice([]int{1, 2}).Into(t.Context(), automi.StreamSink(func(_ context.Context, _ automi.Stream[int]) error {
+		err := automi.FromSlice([]int{1, 2}).Into(t.Context(), automi.SinkStream(func(_ context.Context, _ automi.Stream[int]) error {
 			return errSink
 		}))
 		if !errors.Is(err, errSink) {
-			t.Fatalf("StreamSink() err = %v, want errSink", err)
+			t.Fatalf("SinkStream() err = %v, want errSink", err)
 		}
 
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		err = automi.FromSlice([]int{1, 2}).Into(ctx, automi.StreamSink(func(ctx context.Context, s automi.Stream[int]) error {
+		err = automi.FromSlice([]int{1, 2}).Into(ctx, automi.SinkStream(func(ctx context.Context, s automi.Stream[int]) error {
 			_, err := s.Collect(ctx)
 			return err
 		}))
 		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("StreamSink(canceled) err = %v, want context.Canceled", err)
+			t.Fatalf("SinkStream(canceled) err = %v, want context.Canceled", err)
 		}
 	})
 }
 
-func TestBufferSink(t *testing.T) {
-	t.Run("returns ErrNilSink when inner sink is nil", func(t *testing.T) {
-		if err := automi.FromSlice([]int{1}).Into(t.Context(), automi.BufferSink[int](nil, 4)); !errors.Is(err, automi.ErrNilSink) {
-			t.Fatalf("BufferSink(nil) err = %v, want ErrNilSink", err)
-		}
-	})
-
-	t.Run("Block mode delivers all items", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			var got []int
-			err := automi.FromSlice([]int{1, 2, 3, 4}).Into(
-				t.Context(),
-				automi.BufferSink(automi.ToSlice(&got), 2, automi.Block()),
-			)
-			if err != nil {
-				t.Fatalf("BufferSink(Block) err = %v", err)
-			}
-			if want := []int{1, 2, 3, 4}; !slices.Equal(got, want) {
-				t.Fatalf("got = %v, want %v", got, want)
-			}
-		})
-	})
-
-	t.Run("DropOldest drops queued items for slow sink", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			in := make(chan int)
-			producerDone := make(chan struct{})
-			go func() {
-				defer close(producerDone)
-				defer close(in)
-				for i := 1; i <= 6; i++ {
-					in <- i
-				}
-			}()
-
-			gate := make(chan struct{})
-			firstItemStarted := make(chan struct{})
-			var mu sync.Mutex
-			var got []int
-
-			var sinkErr error
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				sinkErr = automi.FromChan(in).Into(
-					t.Context(),
-					automi.BufferSink(automi.ToFunc(func(_ context.Context, v int) error {
-						mu.Lock()
-						first := len(got) == 0
-						mu.Unlock()
-						if first {
-							close(firstItemStarted)
-							<-gate
-						}
-						mu.Lock()
-						got = append(got, v)
-						mu.Unlock()
-						return nil
-					}), 2, automi.DropOldest()),
-				)
-			}()
-
-			<-firstItemStarted
-			<-producerDone
-			close(gate)
-			<-done
-
-			if sinkErr != nil {
-				t.Fatalf("BufferSink(DropOldest) err = %v", sinkErr)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if len(got) >= 6 || !slices.Contains(got, 6) {
-				t.Fatalf("got = %v, want fewer than 6 items ending with newest (6)", got)
-			}
-		})
-	})
-
-	t.Run("DropNewest keeps oldest items for slow sink", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			in := make(chan int)
-			producerDone := make(chan struct{})
-			go func() {
-				defer close(producerDone)
-				defer close(in)
-				for i := 1; i <= 6; i++ {
-					in <- i
-				}
-			}()
-
-			gate := make(chan struct{})
-			firstItemStarted := make(chan struct{})
-			var mu sync.Mutex
-			var got []int
-
-			var sinkErr error
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				sinkErr = automi.FromChan(in).Into(
-					t.Context(),
-					automi.BufferSink(automi.ToFunc(func(_ context.Context, v int) error {
-						mu.Lock()
-						first := len(got) == 0
-						mu.Unlock()
-						if first {
-							close(firstItemStarted)
-							<-gate
-						}
-						mu.Lock()
-						got = append(got, v)
-						mu.Unlock()
-						return nil
-					}), 2, automi.DropNewest()),
-				)
-			}()
-
-			<-firstItemStarted
-			<-producerDone
-			close(gate)
-			<-done
-
-			if sinkErr != nil {
-				t.Fatalf("BufferSink(DropNewest) err = %v", sinkErr)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if len(got) >= 6 || got[0] != 1 {
-				t.Fatalf("got = %v, want fewer than 6 items starting with oldest (1)", got)
-			}
-		})
-	})
-}
-
-func TestIsolateErrors(t *testing.T) {
+func TestSinkIsolate(t *testing.T) {
 	t.Run("returns ErrNilSink for nil sink", func(t *testing.T) {
-		err := automi.FromSlice([]int{1}).Into(t.Context(), automi.IsolateErrors[int](nil, nil))
+		err := automi.FromSlice([]int{1}).Into(t.Context(), automi.SinkIsolate[int](nil, nil))
 		if !errors.Is(err, automi.ErrNilSink) {
-			t.Fatalf("IsolateErrors(nil) err = %v, want ErrNilSink", err)
+			t.Fatalf("SinkIsolate(nil) err = %v, want ErrNilSink", err)
 		}
 	})
 
@@ -280,10 +93,10 @@ func TestIsolateErrors(t *testing.T) {
 
 		err := automi.FromSlice([]int{1, 2, 3, 4}).Into(
 			t.Context(),
-			automi.IsolateErrors(base, func(e error) { recorded = e }),
+			automi.SinkIsolate(base, func(e error) { recorded = e }),
 		)
 		if err != nil {
-			t.Fatalf("IsolateErrors() err = %v, want nil", err)
+			t.Fatalf("SinkIsolate() err = %v, want nil", err)
 		}
 		if !errors.Is(recorded, errSinkFail) {
 			t.Fatalf("recorded = %v, want errSinkFail", recorded)
@@ -292,9 +105,8 @@ func TestIsolateErrors(t *testing.T) {
 			t.Fatalf("inner sink consumed %d items after failing, want 2", consumed)
 		}
 
-		// Also verify nil onErr callback suppresses cleanly without panicking.
-		if err := automi.FromSlice([]int{1, 2, 3}).Into(t.Context(), automi.IsolateErrors(base, nil)); err != nil {
-			t.Fatalf("IsolateErrors(nil onErr) err = %v, want nil", err)
+		if err := automi.FromSlice([]int{1, 2, 3}).Into(t.Context(), automi.SinkIsolate(base, nil)); err != nil {
+			t.Fatalf("SinkIsolate(nil onErr) err = %v, want nil", err)
 		}
 	})
 
@@ -309,10 +121,10 @@ func TestIsolateErrors(t *testing.T) {
 		}
 		err := automi.FromSeq2(seq).Into(
 			t.Context(),
-			automi.IsolateErrors(automi.Discard[int](), func(error) { onErrCalled = true }),
+			automi.SinkIsolate(automi.Discard[int](), func(error) { onErrCalled = true }),
 		)
 		if !errors.Is(err, errUpstream) {
-			t.Fatalf("IsolateErrors(upstream err) = %v, want errUpstream", err)
+			t.Fatalf("SinkIsolate(upstream err) = %v, want errUpstream", err)
 		}
 		if onErrCalled {
 			t.Fatal("onErr should not be called for upstream stream error")
@@ -322,10 +134,10 @@ func TestIsolateErrors(t *testing.T) {
 		cancel()
 		err = automi.FromSlice([]int{1, 2}).Into(
 			ctx,
-			automi.IsolateErrors(automi.Discard[int](), func(error) { onErrCalled = true }),
+			automi.SinkIsolate(automi.Discard[int](), func(error) { onErrCalled = true }),
 		)
 		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("IsolateErrors(canceled) err = %v, want context.Canceled", err)
+			t.Fatalf("SinkIsolate(canceled) err = %v, want context.Canceled", err)
 		}
 		if onErrCalled {
 			t.Fatal("onErr should not be called for parent context cancellation")
@@ -347,13 +159,345 @@ func TestIsolateErrors(t *testing.T) {
 		}
 		err := automi.FromSeq2(seq).Into(
 			t.Context(),
-			automi.IsolateErrors(earlySink, nil),
+			automi.SinkIsolate(earlySink, nil),
 		)
 		if err != nil {
-			t.Fatalf("IsolateErrors(earlyTake) err = %v, want nil", err)
+			t.Fatalf("SinkIsolate(earlyTake) err = %v, want nil", err)
 		}
 		if pulled != 1 {
 			t.Fatalf("pulled = %d items, want 1 (upstream should stop cleanly without draining)", pulled)
+		}
+	})
+}
+
+func TestSinkRoute(t *testing.T) {
+	t.Run("broadcasts to all registered routes by default", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var s1, s2 []int
+			err := automi.FromSlice([]int{1, 2, 3}).Into(
+				t.Context(),
+				automi.SinkRoute(
+					automi.Route("a", automi.ToSlice(&s1)),
+					automi.Route("b", automi.ToSlice(&s2)),
+				),
+			)
+			if err != nil {
+				t.Fatalf("SinkRoute() err = %v", err)
+			}
+			if want := []int{1, 2, 3}; !slices.Equal(s1, want) || !slices.Equal(s2, want) {
+				t.Fatalf("s1=%v s2=%v, want %v", s1, s2, want)
+			}
+		})
+	})
+
+	t.Run("dynamic Router supports Send, selective multi-send, SendAll excluding Fallback, Has, ErrSkip, and ErrStop", func(t *testing.T) {
+		type evt struct {
+			region string
+			vip    bool
+			id     int
+		}
+		var us, eu, vip, fb []evt
+		var hasUS, hasMissing bool
+
+		err := automi.FromSlice([]evt{
+			{region: "us", id: 1},
+			{region: "eu", vip: true, id: 2},
+			{region: "skip", id: 3},
+			{region: "all", id: 4},
+			{region: "apac", id: 5},
+			{region: "stop", id: 6},
+			{region: "us", id: 7},
+		}).Into(t.Context(), automi.SinkRoute(
+			automi.Route("us", automi.ToSlice(&us)),
+			automi.Route("eu", automi.ToSlice(&eu)),
+			automi.Route("vip", automi.ToSlice(&vip)),
+			automi.Fallback(automi.ToSlice(&fb)),
+			automi.Router(func(_ context.Context, r automi.Routes[evt], e evt) error {
+				hasUS = r.Has("us")
+				hasMissing = r.Has("apac")
+				switch e.region {
+				case "skip":
+					return automi.ErrSkip
+				case "stop":
+					return automi.ErrStop
+				case "all":
+					return r.SendAll(e)
+				}
+				if e.vip {
+					if err := r.Send("vip", e); err != nil {
+						return err
+					}
+				}
+				return r.Send(e.region, e)
+			}),
+		))
+		if err != nil {
+			t.Fatalf("SinkRoute(Router) err = %v", err)
+		}
+		if !hasUS || hasMissing {
+			t.Fatalf("Has: us=%v apac=%v, want (true, false)", hasUS, hasMissing)
+		}
+		if len(us) != 2 || us[0].id != 1 || us[1].id != 4 {
+			t.Fatalf("us = %+v, want ids [1, 4]", us)
+		}
+		if len(eu) != 2 || eu[0].id != 2 || eu[1].id != 4 {
+			t.Fatalf("eu = %+v, want ids [2, 4]", eu)
+		}
+		if len(vip) != 2 || vip[0].id != 2 || vip[1].id != 4 {
+			t.Fatalf("vip = %+v, want ids [2, 4]", vip)
+		}
+		if len(fb) != 1 || fb[0].id != 5 {
+			t.Fatalf("fb = %+v, want id [5] (SendAll must exclude Fallback)", fb)
+		}
+	})
+
+	t.Run("returns ErrUnknownRoute when key is unregistered and no Fallback is configured", func(t *testing.T) {
+		var us []string
+		err := automi.FromSlice([]string{"us", "unknown"}).Into(
+			t.Context(),
+			automi.SinkRoute(
+				automi.Route("us", automi.ToSlice(&us)),
+				automi.Router(func(_ context.Context, r automi.Routes[string], key string) error {
+					return r.Send(key, key)
+				}),
+			),
+		)
+		if !errors.Is(err, automi.ErrUnknownRoute) {
+			t.Fatalf("err = %v, want ErrUnknownRoute", err)
+		}
+	})
+
+	t.Run("validates duplicate keys, nil sinks, nil router, zero routes, and zero-value Routes", func(t *testing.T) {
+		var z automi.Routes[int]
+		if z.Has("x") {
+			t.Fatal("zero Routes.Has should be false")
+		}
+		if err := z.Send("x", 1); !errors.Is(err, automi.ErrUnknownRoute) {
+			t.Fatalf("zero Routes.Send err = %v, want ErrUnknownRoute", err)
+		}
+		if err := z.SendAll(1); err != nil {
+			t.Fatalf("zero Routes.SendAll err = %v, want nil", err)
+		}
+
+		// Zero routes with no router drains cleanly like Discard.
+		if err := automi.FromSlice([]int{1, 2, 3}).Into(t.Context(), automi.SinkRoute[int]()); err != nil {
+			t.Fatalf("SinkRoute() empty err = %v, want nil", err)
+		}
+		errUp := errors.New("upstream err")
+		err := automi.FromFunc(func(context.Context) (int, error) { return 0, errUp }).
+			Into(t.Context(), automi.SinkRoute[int]())
+		if !errors.Is(err, errUp) {
+			t.Fatalf("SinkRoute() empty upstream err = %v, want %v", err, errUp)
+		}
+
+		if err := automi.FromSlice([]int{1}).Into(t.Context(), automi.SinkRoute(
+			automi.Route("a", automi.Discard[int]()),
+			automi.Route("a", automi.Discard[int]()),
+		)); !errors.Is(err, automi.ErrDuplicateRoute) {
+			t.Fatalf("duplicate err = %v, want ErrDuplicateRoute", err)
+		}
+
+		if err := automi.FromSlice([]int{1}).Into(t.Context(), automi.SinkRoute(
+			automi.Route[int]("a", nil),
+		)); !errors.Is(err, automi.ErrNilSink) {
+			t.Fatalf("nil route sink err = %v, want ErrNilSink", err)
+		}
+
+		if err := automi.FromSlice([]int{1}).Into(t.Context(), automi.SinkRoute(
+			automi.Fallback[int](nil),
+		)); !errors.Is(err, automi.ErrNilSink) {
+			t.Fatalf("nil fallback err = %v, want ErrNilSink", err)
+		}
+
+		if err := automi.FromSlice([]int{1}).Into(t.Context(), automi.SinkRoute(
+			automi.Router[int](nil),
+		)); !errors.Is(err, automi.ErrNilFunc) {
+			t.Fatalf("nil router err = %v, want ErrNilFunc", err)
+		}
+	})
+
+	t.Run("wraps named sink errors preserving errors.Is and cancels siblings without leaking", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			errSink := errors.New("metrics down")
+			in := make(chan int)
+			upstreamExited := make(chan struct{})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			go func() {
+				defer close(upstreamExited)
+				for i := 0; ; i++ {
+					select {
+					case <-ctx.Done():
+						return
+					case in <- i:
+					}
+				}
+			}()
+
+			err := automi.FromChan(in).Into(ctx, automi.SinkRoute(
+				automi.Route("metrics", automi.ToFunc(func(_ context.Context, v int) error {
+					if v == 1 {
+						return errSink
+					}
+					return nil
+				})),
+				automi.Route("archive", automi.Discard[int]()),
+			))
+			if !errors.Is(err, errSink) || !strings.Contains(err.Error(), `"metrics"`) {
+				t.Fatalf("SinkRoute() err = %v, want wrapped metrics errSink", err)
+			}
+			cancel()
+			<-upstreamExited
+		})
+	})
+
+	t.Run("early sink completion does not block sibling routes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var mu sync.Mutex
+			var all []int
+			earlyTakeSink := automi.SinkFunc[int](func(_ context.Context, seq iter.Seq2[int, error]) error {
+				for _, err := range seq {
+					if err != nil {
+						return err
+					}
+					break
+				}
+				return nil
+			})
+			collectAll := automi.ToFunc(func(_ context.Context, v int) error {
+				mu.Lock()
+				all = append(all, v)
+				mu.Unlock()
+				return nil
+			})
+
+			err := automi.FromSlice([]int{10, 20, 30}).Into(t.Context(), automi.SinkRoute(
+				automi.Route("early", earlyTakeSink),
+				automi.Route("all", collectAll),
+			))
+			if err != nil {
+				t.Fatalf("SinkRoute() err = %v", err)
+			}
+			if want := []int{10, 20, 30}; !slices.Equal(all, want) {
+				t.Fatalf("sibling got %v, want %v", all, want)
+			}
+		})
+	})
+
+	t.Run("SinkIsolate keeps sibling routes healthy when one sink fails", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			errObserver := errors.New("observer failed")
+			var (
+				primary  []int
+				recorded error
+			)
+			failingObserver := automi.ToFunc(func(_ context.Context, v int) error {
+				if v == 2 {
+					return errObserver
+				}
+				return nil
+			})
+
+			err := automi.FromSlice([]int{1, 2, 3, 4}).Into(t.Context(), automi.SinkRoute(
+				automi.Route("primary", automi.ToSlice(&primary)),
+				automi.Route("observer", automi.SinkIsolate(failingObserver, func(e error) {
+					recorded = e
+				})),
+			))
+			if err != nil {
+				t.Fatalf("SinkRoute() err = %v, want nil", err)
+			}
+			if want := []int{1, 2, 3, 4}; !slices.Equal(primary, want) {
+				t.Fatalf("primary = %v, want %v", primary, want)
+			}
+			if !errors.Is(recorded, errObserver) {
+				t.Fatalf("recorded = %v, want errObserver", recorded)
+			}
+		})
+	})
+
+	t.Run("SinkStream BufferDrop DropOldest prevents slow observer from stalling primary route", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			var (
+				primaryMu sync.Mutex
+				primary   []int
+				slowMu    sync.Mutex
+				slow      []int
+			)
+			allPrimarySeen := make(chan struct{})
+			slowGate := make(chan struct{})
+
+			const total = 40
+			items := make([]int, total)
+			for i := range items {
+				items[i] = i + 1
+			}
+
+			var routeErr error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				routeErr = automi.FromSlice(items).Into(t.Context(), automi.SinkRoute(
+					automi.Route("primary", automi.ToFunc(func(_ context.Context, v int) error {
+						primaryMu.Lock()
+						primary = append(primary, v)
+						n := len(primary)
+						primaryMu.Unlock()
+						if n == total {
+							close(allPrimarySeen)
+						}
+						return nil
+					})),
+					automi.Route("slow", automi.SinkStream(func(ctx context.Context, s automi.Stream[int]) error {
+						return s.BufferDrop(2, nil, automi.DropOldest()).Into(ctx, automi.ToFunc(func(ctx context.Context, v int) error {
+							select {
+							case <-slowGate:
+							case <-ctx.Done():
+								return ctx.Err()
+							}
+							slowMu.Lock()
+							slow = append(slow, v)
+							slowMu.Unlock()
+							return nil
+						}))
+					})),
+				))
+			}()
+
+			<-allPrimarySeen
+			close(slowGate)
+			<-done
+
+			if routeErr != nil {
+				t.Fatalf("SinkRoute() err = %v", routeErr)
+			}
+			if !slices.Equal(primary, items) {
+				t.Fatalf("primary len = %d, want %d", len(primary), total)
+			}
+			slowMu.Lock()
+			gotSlowLen := len(slow)
+			slowMu.Unlock()
+			if gotSlowLen >= total {
+				t.Fatalf("expected SinkStream BufferDrop DropOldest to drop items while slow sink blocked; got %d", gotSlowLen)
+			}
+		})
+	})
+
+	t.Run("fallback error is wrapped cleanly and parent cancel leaks zero goroutines", func(t *testing.T) {
+		before := runtime.NumGoroutine()
+		errFB := errors.New("fallback down")
+		err := automi.FromSlice([]string{"x"}).Into(t.Context(), automi.SinkRoute(
+			automi.Fallback(automi.ToFunc(func(_ context.Context, _ string) error { return errFB })),
+			automi.Router(func(_ context.Context, r automi.Routes[string], s string) error {
+				return r.Send(s, s)
+			}),
+		))
+		if !errors.Is(err, errFB) || !strings.Contains(err.Error(), "fallback route") {
+			t.Fatalf("fallback err = %v, want wrapped fallback route errFB", err)
+		}
+		if after := runtime.NumGoroutine(); after > before+2 {
+			t.Fatalf("goroutine leak: before=%d after=%d", before, after)
 		}
 	})
 }
