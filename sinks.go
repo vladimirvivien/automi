@@ -87,6 +87,15 @@ func ToFunc[T any](fn func(context.Context, T) error, opts ...FuncOption) Sink[T
 			opt.applyFunc(&cfg)
 		}
 	}
+	if fn != nil && !cfg.policy.isZero() {
+		pol := cfg.policy
+		raw := fn
+		fn = func(ctx context.Context, v T) error {
+			return pol.Do(ctx, func(callCtx context.Context) error {
+				return raw(callCtx, v)
+			})
+		}
+	}
 	return SinkFunc[T](func(ctx context.Context, seq iter.Seq2[T, error]) error {
 		if fn == nil {
 			return ErrNilFunc
@@ -95,15 +104,7 @@ func ToFunc[T any](fn func(context.Context, T) error, opts ...FuncOption) Sink[T
 			if err != nil {
 				return err
 			}
-			var serr error
-			if cfg.policy.isZero() {
-				serr = fn(ctx, v)
-			} else {
-				serr = cfg.policy.Do(ctx, func(callCtx context.Context) error {
-					return fn(callCtx, v)
-				})
-			}
-			if serr != nil {
+			if serr := fn(ctx, v); serr != nil {
 				if errors.Is(serr, ErrSkip) {
 					continue
 				}

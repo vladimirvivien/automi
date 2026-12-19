@@ -136,6 +136,22 @@ func FromFunc[T any](next func(context.Context) (T, error), opts ...FuncOption) 
 			opt.applyFunc(&cfg)
 		}
 	}
+	if !cfg.policy.isZero() {
+		pol := cfg.policy
+		raw := next
+		next = func(ctx context.Context) (T, error) {
+			var v T
+			err := pol.Do(ctx, func(callCtx context.Context) error {
+				var ferr error
+				v, ferr = raw(callCtx)
+				if errors.Is(ferr, io.EOF) {
+					return ErrStop
+				}
+				return ferr
+			})
+			return v, err
+		}
+	}
 	return Stream[T]{seq: func(ctx context.Context) iter.Seq2[T, error] {
 		return func(yield func(T, error) bool) {
 			cbCtx := stripErrRouter(ctx)
@@ -145,22 +161,7 @@ func FromFunc[T any](next func(context.Context) (T, error), opts ...FuncOption) 
 					yield(zero, err)
 					return
 				}
-				var (
-					v   T
-					err error
-				)
-				if cfg.policy.isZero() {
-					v, err = next(cbCtx)
-				} else {
-					err = cfg.policy.Do(cbCtx, func(callCtx context.Context) error {
-						var ferr error
-						v, ferr = next(callCtx)
-						if errors.Is(ferr, io.EOF) {
-							return ErrStop
-						}
-						return ferr
-					})
-				}
+				v, err := next(cbCtx)
 				if err != nil {
 					if errors.Is(err, io.EOF) {
 						return

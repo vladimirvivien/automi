@@ -198,6 +198,15 @@ func (s Stream[T]) Each(fn func(context.Context, T) error, opts ...EachOption) S
 			opt.applyEach(&cfg)
 		}
 	}
+	if !cfg.policy.isZero() {
+		pol := cfg.policy
+		raw := fn
+		fn = func(ctx context.Context, v T) error {
+			return pol.Do(ctx, func(callCtx context.Context) error {
+				return raw(callCtx, v)
+			})
+		}
+	}
 	return Stream[T]{seq: func(ctx context.Context) iter.Seq2[T, error] {
 		return func(yield func(T, error) bool) {
 			cbCtx := stripErrRouter(ctx)
@@ -207,15 +216,7 @@ func (s Stream[T]) Each(fn func(context.Context, T) error, opts ...EachOption) S
 					yield(zero, err)
 					return
 				}
-				var ferr error
-				if cfg.policy.isZero() {
-					ferr = fn(cbCtx, v)
-				} else {
-					ferr = cfg.policy.Do(cbCtx, func(callCtx context.Context) error {
-						return fn(callCtx, v)
-					})
-				}
-				if ferr != nil {
+				if ferr := fn(cbCtx, v); ferr != nil {
 					ferr = resolveErr(ctx, ferr)
 					if errors.Is(ferr, ErrSkip) {
 						continue
@@ -291,6 +292,19 @@ func (s Stream[T]) TryMap[U any](fn func(context.Context, T) (U, error), opts ..
 			opt.applyTry(&cfg)
 		}
 	}
+	if !cfg.policy.isZero() {
+		pol := cfg.policy
+		raw := fn
+		fn = func(ctx context.Context, v T) (U, error) {
+			var out U
+			err := pol.Do(ctx, func(callCtx context.Context) error {
+				var ferr error
+				out, ferr = raw(callCtx, v)
+				return ferr
+			})
+			return out, err
+		}
+	}
 	return Stream[U]{seq: func(ctx context.Context) iter.Seq2[U, error] {
 		return func(yield func(U, error) bool) {
 			cbCtx := stripErrRouter(ctx)
@@ -300,19 +314,7 @@ func (s Stream[T]) TryMap[U any](fn func(context.Context, T) (U, error), opts ..
 					yield(zero, err)
 					return
 				}
-				var (
-					out  U
-					terr error
-				)
-				if cfg.policy.isZero() {
-					out, terr = fn(cbCtx, v)
-				} else {
-					terr = cfg.policy.Do(cbCtx, func(callCtx context.Context) error {
-						var ferr error
-						out, ferr = fn(callCtx, v)
-						return ferr
-					})
-				}
+				out, terr := fn(cbCtx, v)
 				if terr != nil {
 					terr = resolveErr(ctx, terr)
 					if errors.Is(terr, ErrSkip) {
