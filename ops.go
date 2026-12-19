@@ -185,6 +185,56 @@ func (s Stream[T]) Tap(fn func(T)) Stream[T] {
 	}}
 }
 
+// Each invokes fn for each element before forwarding it downstream.
+// Returning ErrSkip drops the item; returning ErrStop ends the stream cleanly; any other error
+// is routed through upstream-scoped ErrorInto sinks or halts the stream.
+func (s Stream[T]) Each(fn func(context.Context, T) error, opts ...EachOption) Stream[T] {
+	if fn == nil {
+		return errStream[T](ErrNilFunc)
+	}
+	var cfg eachConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt.applyEach(&cfg)
+		}
+	}
+	return Stream[T]{seq: func(ctx context.Context) iter.Seq2[T, error] {
+		return func(yield func(T, error) bool) {
+			cbCtx := stripErrRouter(ctx)
+			for v, err := range s.iter(ctx) {
+				if err != nil {
+					var zero T
+					yield(zero, err)
+					return
+				}
+				var ferr error
+				if cfg.policy.isZero() {
+					ferr = fn(cbCtx, v)
+				} else {
+					ferr = cfg.policy.Do(cbCtx, func(callCtx context.Context) error {
+						return fn(callCtx, v)
+					})
+				}
+				if ferr != nil {
+					ferr = resolveErr(ctx, ferr)
+					if errors.Is(ferr, ErrSkip) {
+						continue
+					}
+					if errors.Is(ferr, ErrStop) {
+						return
+					}
+					var zero T
+					yield(zero, ferr)
+					return
+				}
+				if !yield(v, nil) {
+					return
+				}
+			}
+		}
+	}}
+}
+
 // Map transforms each element using a pure mapping function.
 func (s Stream[T]) Map[U any](fn func(T) U) Stream[U] {
 	if fn == nil {

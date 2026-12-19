@@ -126,9 +126,10 @@ func BenchmarkParEach(b *testing.B) {
 
 	for b.Loop() {
 		err := automi.FromSlice(data).
-			ParEach(ctx, 4, func(_ context.Context, _ int) error {
+			ParEach(func(_ context.Context, _ int) error {
 				return nil
-			})
+			}, automi.Workers(4)).
+			Into(ctx, automi.Discard[int]())
 		if err != nil {
 			b.Fatal(err)
 		}

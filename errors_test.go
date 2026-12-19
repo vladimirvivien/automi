@@ -511,7 +511,7 @@ func TestErrorIntoGuardrailsAndFailFastBoundaries(t *testing.T) {
 		// Unresumable I/O errors: FromReader, FromLines (ErrTooLong + Read error), FromCSV non-parse reader error, FromCSV SkipHeader error.
 		errIO := errors.New("disk read failed")
 		caught = nil
-		if _, err := automi.FromReader(&errReader{err: errIO}, 16).ErrorInto(automi.ToSlice(&caught)).Collect(t.Context()); !errors.Is(err, errIO) || len(caught) != 0 {
+		if _, err := automi.FromReader(&errReader{err: errIO}, automi.ChunkSize(16)).ErrorInto(automi.ToSlice(&caught)).Collect(t.Context()); !errors.Is(err, errIO) || len(caught) != 0 {
 			t.Fatalf("FromReader IO err=%v caught=%v", err, caught)
 		}
 		if _, err := automi.FromLines(strings.NewReader("toolong\n"), automi.MaxLineSize(4)).ErrorInto(automi.ToSlice(&caught)).Collect(t.Context()); !errors.Is(err, bufio.ErrTooLong) || len(caught) != 0 {

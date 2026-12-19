@@ -157,15 +157,36 @@ func FromLines(r io.Reader, opts ...LinesOption) Stream[string] {
 	}}
 }
 
-// FromReader streams chunks read from r as fresh []byte slices up to chunkSize bytes each.
-// Defaults to 32 KiB chunks when chunkSize <= 0.
-func FromReader(r io.Reader, chunkSize int) Stream[[]byte] {
+type readerConfig struct {
+	chunkSize int
+}
+
+// ReaderOption configures FromReader chunking behavior.
+type ReaderOption func(*readerConfig)
+
+// ChunkSize sets the maximum chunk size in bytes read by FromReader.
+// Values <= 0 are ignored, preserving the 32 KiB default.
+func ChunkSize(n int) ReaderOption {
+	return func(c *readerConfig) {
+		if n > 0 {
+			c.chunkSize = n
+		}
+	}
+}
+
+// FromReader streams chunks read from r as fresh []byte slices up to the configured chunk size.
+// Defaults to 32 KiB chunks when ChunkSize is omitted or <= 0.
+func FromReader(r io.Reader, opts ...ReaderOption) Stream[[]byte] {
 	if r == nil {
 		return errStream[[]byte](ErrNilReader)
 	}
-	if chunkSize <= 0 {
-		chunkSize = defaultChunkSize
+	cfg := readerConfig{chunkSize: defaultChunkSize}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
 	}
+	chunkSize := cfg.chunkSize
 	return Stream[[]byte]{seq: func(ctx context.Context) iter.Seq2[[]byte, error] {
 		return func(yield func([]byte, error) bool) {
 			buf := make([]byte, chunkSize)

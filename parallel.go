@@ -72,15 +72,6 @@ func callSafe[In, Out any](ctx context.Context, fn func(context.Context, In) (Ou
 	return fn(ctx, in)
 }
 
-func callSafeErr[In any](ctx context.Context, fn func(context.Context, In) error, in In) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = workerPanicError{val: r}
-		}
-	}()
-	return fn(ctx, in)
-}
-
 // ParMap applies fn across a bounded pool of worker goroutines.
 // When configured with Workers(1) and no BufferSize, it runs inline without spawning goroutines.
 // Returning ErrSkip from fn drops that item; any other error or panic cancels siblings and halts the stream.
@@ -436,121 +427,16 @@ func parMapOrdered[T, U any](s Stream[T], fn func(context.Context, T) (U, error)
 	}}
 }
 
-// ParEach invokes fn across a bounded pool of concurrent worker goroutines and blocks until
-// all items are processed, the stream errors, or ctx is canceled.
-// If workers <= 0, it defaults to GOMAXPROCS. Returning ErrSkip ignores that item;
-// any other error or panic cancels sibling workers and returns the error.
-func (s Stream[T]) ParEach(ctx context.Context, workers int, fn func(context.Context, T) error) error {
+// ParEach invokes fn across a bounded pool of concurrent worker goroutines and forwards
+// each item downstream. It supports Workers, Ordered, BufferSize, and Policy options.
+// When configured with Workers(1) and no BufferSize, it runs inline without spawning goroutines.
+// Returning ErrSkip drops that item; returning ErrStop ends the stream cleanly; any other error
+// is routed through ErrorInto or cancels siblings and halts the stream; panics are recovered fail-fast.
+func (s Stream[T]) ParEach(fn func(context.Context, T) error, opts ...ParOption) Stream[T] {
 	if fn == nil {
-		return ErrNilFunc
+		return errStream[T](ErrNilFunc)
 	}
-	ctx = normalizeCtx(ctx)
-	if workers <= 0 {
-		workers = max(runtime.GOMAXPROCS(0), 1)
-	}
-	if workers == 1 {
-		for v, err := range s.iter(ctx) {
-			if err != nil {
-				return err
-			}
-			if cerr := ctx.Err(); cerr != nil {
-				return cerr
-			}
-			if ferr := callSafeErr(ctx, fn, v); ferr != nil {
-				if errors.Is(ferr, ErrSkip) {
-					continue
-				}
-				if errors.Is(ferr, ErrStop) {
-					return ctx.Err()
-				}
-				return ferr
-			}
-		}
-		return ctx.Err()
-	}
-
-	innerCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	jobs := make(chan T, workers)
-	var (
-		mu       sync.Mutex
-		firstErr error
-		stopped  bool
-	)
-	recordErr := func(err error) {
-		if err == nil {
-			return
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		if stopped && ctx.Err() == nil && errors.Is(err, context.Canceled) {
-			return
-		}
-		if firstErr == nil || (errors.Is(firstErr, context.Canceled) && !errors.Is(err, context.Canceled)) {
-			firstErr = err
-		}
-		cancel()
-	}
-	recordStop := func() {
-		mu.Lock()
-		stopped = true
-		mu.Unlock()
-		cancel()
-	}
-
-	var workerWG sync.WaitGroup
-	for range workers {
-		workerWG.Go(func() {
-			for {
-				if innerCtx.Err() != nil {
-					return
-				}
-				select {
-				case <-innerCtx.Done():
-					return
-				case item, ok := <-jobs:
-					if !ok {
-						return
-					}
-					if err := callSafeErr(innerCtx, fn, item); err != nil {
-						if errors.Is(err, ErrSkip) {
-							continue
-						}
-						if errors.Is(err, ErrStop) {
-							recordStop()
-							return
-						}
-						recordErr(err)
-						return
-					}
-				}
-			}
-		})
-	}
-
-	for item, err := range s.iter(innerCtx) {
-		if err != nil {
-			recordErr(err)
-			break
-		}
-		if innerCtx.Err() != nil {
-			break
-		}
-		select {
-		case jobs <- item:
-		case <-innerCtx.Done():
-		}
-		if innerCtx.Err() != nil {
-			break
-		}
-	}
-
-	close(jobs)
-	workerWG.Wait()
-
-	if firstErr != nil {
-		return firstErr
-	}
-	return ctx.Err()
+	return s.ParMap(func(ctx context.Context, v T) (T, error) {
+		return v, fn(ctx, v)
+	}, opts...)
 }

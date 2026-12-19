@@ -420,3 +420,75 @@ func (s Stream[T]) Debounce(d time.Duration) Stream[T] {
 		}
 	}}
 }
+
+// Sample emits at most the most recently received element on each tick of interval d,
+// flushing any final pending item when upstream completes cleanly.
+// Values <= 0 return s unchanged.
+func (s Stream[T]) Sample(d time.Duration) Stream[T] {
+	if d <= 0 {
+		return s
+	}
+	return Stream[T]{seq: func(ctx context.Context) iter.Seq2[T, error] {
+		return func(yield func(T, error) bool) {
+			innerCtx, cancel := context.WithCancel(ctx)
+			in, wg := pumpStream(innerCtx, s, 0)
+			ticker := time.NewTicker(d)
+
+			defer func() {
+				ticker.Stop()
+				cancel()
+				wg.Wait()
+			}()
+
+			var (
+				latest    T
+				hasLatest bool
+			)
+
+			flushLatest := func() bool {
+				if !hasLatest {
+					return true
+				}
+				val := latest
+				var zero T
+				latest = zero
+				hasLatest = false
+				return yield(val, nil)
+			}
+
+			for {
+				select {
+				case msg, ok := <-in:
+					if !ok {
+						if !flushLatest() {
+							return
+						}
+						if cerr := innerCtx.Err(); cerr != nil {
+							var zero T
+							yield(zero, cerr)
+						}
+						return
+					}
+					if msg.hasErr {
+						if !flushLatest() {
+							return
+						}
+						var zero T
+						yield(zero, msg.err)
+						return
+					}
+					latest = msg.val
+					hasLatest = true
+				case <-ticker.C:
+					if !flushLatest() {
+						return
+					}
+				case <-innerCtx.Done():
+					var zero T
+					yield(zero, innerCtx.Err())
+					return
+				}
+			}
+		}
+	}}
+}

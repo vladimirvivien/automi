@@ -427,7 +427,7 @@ func TestParEach(t *testing.T) {
 			var got []int
 
 			err := automi.FromSlice([]int{1, 2, 3, 4}).
-				ParEach(t.Context(), 2, func(ctx context.Context, v int) error {
+				ParEach(func(ctx context.Context, v int) error {
 					cur := active.Add(1)
 					for {
 						prev := maxActive.Load()
@@ -454,7 +454,8 @@ func TestParEach(t *testing.T) {
 					got = append(got, v*10)
 					mu.Unlock()
 					return nil
-				})
+				}, automi.Workers(2)).
+				Into(t.Context(), automi.Discard[int]())
 			if err != nil {
 				t.Fatalf("ParEach() err = %v", err)
 			}
@@ -468,61 +469,84 @@ func TestParEach(t *testing.T) {
 		})
 	})
 
-	t.Run("workers == 1 executes serially and recovers panic", func(t *testing.T) {
-		var got []int
-		err := automi.FromSlice([]int{1, 2, 3, 4}).
-			ParEach(t.Context(), 1, func(_ context.Context, v int) error {
+	t.Run("Workers(1) executes serially, forwards items, and recovers panic", func(t *testing.T) {
+		var side []int
+		got, err := automi.FromSlice([]int{1, 2, 3, 4}).
+			ParEach(func(_ context.Context, v int) error {
 				if v == 2 {
 					return automi.ErrSkip
 				}
-				got = append(got, v)
+				side = append(side, v)
 				return nil
-			})
+			}, automi.Workers(1)).
+			Collect(t.Context())
 		if err != nil {
-			t.Fatalf("ParEach(1) err = %v", err)
+			t.Fatalf("ParEach(Workers(1)) err = %v", err)
 		}
-		if want := []int{1, 3, 4}; !slices.Equal(got, want) {
-			t.Fatalf("got = %v, want %v", got, want)
+		if want := []int{1, 3, 4}; !slices.Equal(side, want) || !slices.Equal(got, want) {
+			t.Fatalf("side=%v got=%v, want %v", side, got, want)
 		}
 
 		errPanic := automi.FromSlice([]int{1, 2}).
-			ParEach(t.Context(), 1, func(_ context.Context, v int) error {
+			ParEach(func(_ context.Context, v int) error {
 				if v == 2 {
 					panic("each serial panic")
 				}
 				return nil
-			})
+			}, automi.Workers(1)).
+			Into(t.Context(), automi.Discard[int]())
 		if errPanic == nil || !strings.Contains(errPanic.Error(), "each serial panic") {
 			t.Fatalf("errPanic = %v, want panic message", errPanic)
 		}
 
 		ctx, cancel := context.WithCancel(t.Context())
 		errCancel := automi.FromSlice([]int{1}).
-			ParEach(ctx, 1, func(_ context.Context, _ int) error {
+			ParEach(func(_ context.Context, _ int) error {
 				cancel()
 				return automi.ErrSkip
-			})
+			}, automi.Workers(1)).
+			Into(ctx, automi.Discard[int]())
 		if !errors.Is(errCancel, context.Canceled) {
 			t.Fatalf("errCancel = %v, want context.Canceled", errCancel)
 		}
 	})
 
-	t.Run("workers <= 0 defaults cleanly", func(t *testing.T) {
+	t.Run("supports Ordered, Policy, ErrorInto, and non-positive Workers", func(t *testing.T) {
 		for _, w := range []int{0, -3} {
 			var sum atomic.Int32
-			err := automi.FromSlice([]int{1, 2, 3, 4}).
-				ParEach(t.Context(), w, func(_ context.Context, v int) error {
+			got, err := automi.FromSlice([]int{1, 2, 3, 4}).
+				ParEach(func(_ context.Context, v int) error {
 					sum.Add(int32(v))
 					return nil
-				})
-			if err != nil || sum.Load() != 10 {
-				t.Fatalf("workers=%d ParEach() = (%v, sum=%d), want (nil, 10)", w, err, sum.Load())
+				}, automi.Workers(w), automi.Ordered()).
+				Collect(t.Context())
+			if err != nil || sum.Load() != 10 || !slices.Equal(got, []int{1, 2, 3, 4}) {
+				t.Fatalf("workers=%d ParEach() = (%v, %v, sum=%d)", w, got, err, sum.Load())
 			}
+		}
+
+		var tries atomic.Int32
+		var routed []error
+		pol := automi.NewPolicy().Retry(2, 0)
+		got, err := automi.FromSlice([]int{1, 2, 3}).
+			ParEach(func(_ context.Context, v int) error {
+				if v == 2 && tries.Add(1) == 1 {
+					return errors.New("transient")
+				}
+				if v == 3 {
+					return errors.New("routed")
+				}
+				return nil
+			}, automi.Workers(2), automi.Ordered(), pol).
+			ErrorInto(automi.ToSlice(&routed)).
+			Collect(t.Context())
+		if err != nil || !slices.Equal(got, []int{1, 2}) || len(routed) != 1 {
+			t.Fatalf("ParEach(Policy, ErrorInto) = (%v, %v, routed=%v)", got, err, routed)
 		}
 	})
 
 	t.Run("nil function returns ErrNilFunc", func(t *testing.T) {
-		err := automi.FromSlice([]int{1}).ParEach(t.Context(), 2, nil)
+		err := automi.FromSlice([]int{1}).ParEach(nil, automi.Workers(2)).Into(t.Context(), automi.Discard[int]())
 		if !errors.Is(err, automi.ErrNilFunc) {
 			t.Fatalf("err = %v, want ErrNilFunc", err)
 		}
@@ -535,7 +559,7 @@ func TestParEach(t *testing.T) {
 			worker1Exited := make(chan struct{})
 
 			err := automi.FromSlice([]int{1, 2}).
-				ParEach(t.Context(), 2, func(ctx context.Context, v int) error {
+				ParEach(func(ctx context.Context, v int) error {
 					if v == 1 {
 						close(worker1Started)
 						<-ctx.Done()
@@ -544,7 +568,8 @@ func TestParEach(t *testing.T) {
 					}
 					<-worker1Started
 					return errWorker
-				})
+				}, automi.Workers(2)).
+				Into(t.Context(), automi.Discard[int]())
 			if !errors.Is(err, errWorker) {
 				t.Fatalf("ParEach() err = %v, want errWorker", err)
 			}
@@ -562,7 +587,7 @@ func TestParEach(t *testing.T) {
 			worker1Exited := make(chan struct{})
 
 			err := automi.FromSlice([]int{1, 2}).
-				ParEach(t.Context(), 2, func(ctx context.Context, v int) error {
+				ParEach(func(ctx context.Context, v int) error {
 					if v == 1 {
 						close(worker1Started)
 						<-ctx.Done()
@@ -571,7 +596,8 @@ func TestParEach(t *testing.T) {
 					}
 					<-worker1Started
 					panic("each kaboom")
-				})
+				}, automi.Workers(2)).
+				Into(t.Context(), automi.Discard[int]())
 			if err == nil || !strings.Contains(err.Error(), "each kaboom") {
 				t.Fatalf("ParEach() err = %v, want panic message", err)
 			}
@@ -597,12 +623,12 @@ func TestParEach(t *testing.T) {
 				yield(0, errUpstream)
 			})
 
-			err := src.ParEach(t.Context(), 2, func(ctx context.Context, _ int) error {
+			err := src.ParEach(func(ctx context.Context, _ int) error {
 				close(workerStarted)
 				<-ctx.Done()
 				close(workerExited)
 				return automi.ErrSkip
-			})
+			}, automi.Workers(2)).Into(t.Context(), automi.Discard[int]())
 			if !errors.Is(err, errUpstream) {
 				t.Fatalf("ParEach() err = %v, want errUpstream", err)
 			}
@@ -628,10 +654,11 @@ func TestParEach(t *testing.T) {
 			go func() {
 				defer close(done)
 				gotErr = automi.FromChan(in).
-					ParEach(ctx, 2, func(c context.Context, _ int) error {
+					ParEach(func(c context.Context, _ int) error {
 						<-c.Done()
 						return automi.ErrSkip
-					})
+					}, automi.Workers(2)).
+					Into(ctx, automi.Discard[int]())
 			}()
 
 			synctest.Wait()
@@ -751,13 +778,13 @@ func TestParallelErrStop(t *testing.T) {
 
 	t.Run("ParEach workers=1 and concurrent stop cleanly on ErrStop", func(t *testing.T) {
 		var count int
-		err := automi.FromSlice([]int{1, 2, 3}).ParEach(t.Context(), 1, func(_ context.Context, v int) error {
+		err := automi.FromSlice([]int{1, 2, 3}).ParEach(func(_ context.Context, v int) error {
 			if v == 2 {
 				return automi.ErrStop
 			}
 			count++
 			return nil
-		})
+		}, automi.Workers(1)).Into(t.Context(), automi.Discard[int]())
 		if err != nil || count != 1 {
 			t.Fatalf("ParEach(1) = (%d, %v), want (1, nil)", count, err)
 		}
@@ -767,7 +794,7 @@ func TestParallelErrStop(t *testing.T) {
 			worker1Exited := make(chan struct{})
 
 			err := automi.FromSlice([]int{1, 2, 3, 4}).
-				ParEach(t.Context(), 2, func(ctx context.Context, v int) error {
+				ParEach(func(ctx context.Context, v int) error {
 					if v == 1 {
 						close(worker1Started)
 						<-ctx.Done()
@@ -779,7 +806,8 @@ func TestParallelErrStop(t *testing.T) {
 						return automi.ErrStop
 					}
 					return nil
-				})
+				}, automi.Workers(2)).
+				Into(t.Context(), automi.Discard[int]())
 			if err != nil {
 				t.Fatalf("ParEach() err = %v, want nil", err)
 			}

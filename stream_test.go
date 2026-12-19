@@ -316,15 +316,48 @@ func TestSinksAndTerminals(t *testing.T) {
 	}
 
 	var eachOut []int
-	err = automi.FromSlice([]int{1, 2, 3}).Each(ctx, func(_ context.Context, v int) error {
+	gotEach, err := automi.FromSlice([]int{1, 2, 3}).Each(func(_ context.Context, v int) error {
 		if v == 2 {
 			return automi.ErrSkip
 		}
 		eachOut = append(eachOut, v)
 		return nil
-	})
-	if err != nil || !slices.Equal(eachOut, []int{1, 3}) {
-		t.Fatalf("Each() = (%v, %v), want ([1 3], nil)", eachOut, err)
+	}).Collect(ctx)
+	if err != nil || !slices.Equal(eachOut, []int{1, 3}) || !slices.Equal(gotEach, []int{1, 3}) {
+		t.Fatalf("Each() = (side=%v, out=%v, %v), want ([1 3], [1 3], nil)", eachOut, gotEach, err)
+	}
+
+	var eachRetryTries int
+	eachPol := automi.NewPolicy().Retry(2, 0)
+	gotEachPol, err := automi.FromSlice([]int{1, 2}).Each(func(_ context.Context, v int) error {
+		if v == 2 {
+			eachRetryTries++
+			if eachRetryTries == 1 {
+				return errors.New("transient each err")
+			}
+		}
+		return nil
+	}, eachPol).Collect(ctx)
+	if err != nil || !slices.Equal(gotEachPol, []int{1, 2}) || eachRetryTries != 2 {
+		t.Fatalf("Each(Policy) = (%v, %v, tries=%d)", gotEachPol, err, eachRetryTries)
+	}
+
+	var eachErrs []error
+	gotEachRouted, err := automi.FromSlice([]int{1, 2, 3}).
+		Each(func(_ context.Context, v int) error {
+			if v == 2 {
+				return errors.New("routed each err")
+			}
+			return nil
+		}).
+		ErrorInto(automi.ToSlice(&eachErrs)).
+		Collect(ctx)
+	if err != nil || !slices.Equal(gotEachRouted, []int{1, 3}) || len(eachErrs) != 1 {
+		t.Fatalf("Each(ErrorInto) = (%v, %v, errs=%v)", gotEachRouted, err, eachErrs)
+	}
+
+	if _, err := automi.FromSlice([]int{1}).Each(nil).Collect(ctx); !errors.Is(err, automi.ErrNilFunc) {
+		t.Fatalf("Each(nil) err = %v, want ErrNilFunc", err)
 	}
 
 	if err := automi.FromSlice([]int{1, 2}).Into(ctx, automi.Discard[int]()); err != nil {
@@ -438,13 +471,14 @@ func TestErrStop(t *testing.T) {
 			var seen []int
 			err := automi.FromChan(in).
 				Buffer(4).
-				Each(ctx, func(_ context.Context, v int) error {
+				Each(func(_ context.Context, v int) error {
 					if v == 3 {
 						return automi.ErrStop
 					}
 					seen = append(seen, v)
 					return nil
-				})
+				}).
+				Into(ctx, automi.Discard[int]())
 			if err != nil {
 				t.Fatalf("Each() err = %v, want nil", err)
 			}

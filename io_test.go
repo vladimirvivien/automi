@@ -119,7 +119,7 @@ func TestFromReaderAndToWriter(t *testing.T) {
 			chunks: [][]byte{[]byte("abc"), []byte("defg")},
 			err:    io.EOF,
 		}
-		got, err := automi.FromReader(r, 8).
+		got, err := automi.FromReader(r, automi.ChunkSize(8)).
 			ParMap(func(_ context.Context, chunk []byte) (string, error) {
 				return strings.ToUpper(string(chunk)), nil
 			}, automi.Workers(2), automi.Ordered()).
@@ -146,8 +146,19 @@ func TestFromReaderAndToWriter(t *testing.T) {
 		if err := automi.FromSlice([][]byte{[]byte("x")}).Into(t.Context(), automi.ToWriter[[]byte](nil)); !errors.Is(err, automi.ErrNilWriter) {
 			t.Fatalf("ToWriter(nil) err = %v, want ErrNilWriter", err)
 		}
-		if _, err := automi.FromReader(nil, 16).Collect(t.Context()); !errors.Is(err, automi.ErrNilReader) {
+		if _, err := automi.FromReader(nil, automi.ChunkSize(16)).Collect(t.Context()); !errors.Is(err, automi.ErrNilReader) {
 			t.Fatalf("FromReader(nil) err = %v, want ErrNilReader", err)
+		}
+
+		// Default chunk size and ignored non-positive/nil options.
+		big := bytes.Repeat([]byte("a"), 32*1024+10)
+		chunks, err := automi.FromReader(bytes.NewReader(big), nil, automi.ChunkSize(0), automi.ChunkSize(-4)).
+			Collect(t.Context())
+		if err != nil {
+			t.Fatalf("FromReader(default) err = %v", err)
+		}
+		if len(chunks) != 2 || len(chunks[0]) != 32*1024 || len(chunks[1]) != 10 {
+			t.Fatalf("default chunks = (%d, sizes=%v), want (2, [32768 10])", len(chunks), []int{len(chunks[0]), len(chunks[1])})
 		}
 	})
 }

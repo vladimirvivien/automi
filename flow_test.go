@@ -139,10 +139,11 @@ func TestRateLimit(t *testing.T) {
 
 			err := automi.FromSlice([]int{1, 2, 3, 4}).
 				RateLimit(10, automi.Burst(2)). // 100ms per token after burst of 2
-				Each(t.Context(), func(_ context.Context, _ int) error {
+				Each(func(_ context.Context, _ int) error {
 					timestamps = append(timestamps, time.Since(start))
 					return nil
-				})
+				}).
+				Into(t.Context(), automi.Discard[int]())
 			if err != nil {
 				t.Fatalf("Each() err = %v", err)
 			}
@@ -225,6 +226,144 @@ func TestDebounce(t *testing.T) {
 			if !errors.Is(gotErr, context.Canceled) {
 				t.Fatalf("gotErr = %v, want context.Canceled", gotErr)
 			}
+		})
+	})
+}
+
+func TestSample(t *testing.T) {
+	t.Run("emits latest value per tick and flushes final pending item on EOF", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ch := make(chan string)
+			go func() {
+				defer close(ch)
+				ch <- "a1"
+				time.Sleep(20 * time.Millisecond)
+				ch <- "a2"
+				time.Sleep(20 * time.Millisecond)
+				ch <- "a3"
+				// First 100ms tick emits "a3" at 100ms.
+				time.Sleep(80 * time.Millisecond) // t = 120ms
+				ch <- "b1"
+				time.Sleep(30 * time.Millisecond) // t = 150ms -> EOF flushes "b1" immediately.
+			}()
+
+			start := time.Now()
+			type event struct {
+				val string
+				at  time.Duration
+			}
+			var got []event
+			for v, err := range automi.FromChan(ch).Sample(100 * time.Millisecond).All(t.Context()) {
+				if err != nil {
+					t.Fatalf("Sample() err = %v", err)
+				}
+				got = append(got, event{val: v, at: time.Since(start)})
+			}
+			if len(got) != 2 {
+				t.Fatalf("len(got) = %d, want 2 (%+v)", len(got), got)
+			}
+			if got[0].val != "a3" || got[0].at != 100*time.Millisecond {
+				t.Fatalf("got[0] = %+v, want {a3 100ms}", got[0])
+			}
+			if got[1].val != "b1" || got[1].at != 150*time.Millisecond {
+				t.Fatalf("got[1] = %+v, want {b1 150ms}", got[1])
+			}
+		})
+	})
+
+	t.Run("skips empty ticks and returns s unchanged when d <= 0", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ch := make(chan int)
+			go func() {
+				defer close(ch)
+				time.Sleep(250 * time.Millisecond)
+				ch <- 9
+			}()
+			got, err := automi.FromChan(ch).Sample(100 * time.Millisecond).Collect(t.Context())
+			if err != nil || !slices.Equal(got, []int{9}) {
+				t.Fatalf("got (%v, %v), want ([9], nil)", got, err)
+			}
+		})
+
+		got, err := automi.FromSlice([]int{1, 2, 3}).Sample(0).Collect(t.Context())
+		if err != nil || !slices.Equal(got, []int{1, 2, 3}) {
+			t.Fatalf("Sample(0) = (%v, %v), want ([1 2 3], nil)", got, err)
+		}
+		got, err = automi.FromSlice([]int{1, 2, 3}).Sample(-time.Second).Collect(t.Context())
+		if err != nil || !slices.Equal(got, []int{1, 2, 3}) {
+			t.Fatalf("Sample(-1s) = (%v, %v), want ([1 2 3], nil)", got, err)
+		}
+	})
+
+	t.Run("propagates upstream error after flushing latest and cancels cleanly", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			errBoom := errors.New("boom")
+			src := automi.FromSeq2(func(yield func(int, error) bool) {
+				if !yield(42, nil) {
+					return
+				}
+				yield(0, errBoom)
+			})
+			var got []int
+			var gotErr error
+			for v, err := range src.Sample(time.Second).All(t.Context()) {
+				if err != nil {
+					gotErr = err
+					break
+				}
+				got = append(got, v)
+			}
+			if !errors.Is(gotErr, errBoom) || !slices.Equal(got, []int{42}) {
+				t.Fatalf("got (%v, %v), want ([42], errBoom)", got, gotErr)
+			}
+		})
+
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			ch := make(chan int)
+			go func() {
+				ch <- 1
+				<-ctx.Done()
+			}()
+			var gotErr error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, gotErr = automi.FromChan(ch).Sample(time.Second).Collect(ctx)
+			}()
+			synctest.Wait()
+			cancel()
+			<-done
+			if !errors.Is(gotErr, context.Canceled) {
+				t.Fatalf("gotErr = %v, want context.Canceled", gotErr)
+			}
+		})
+	})
+
+	t.Run("early break tears down pump goroutine cleanly", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ch := make(chan int)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			go func() {
+				for i := 1; ; i++ {
+					select {
+					case ch <- i:
+					case <-ctx.Done():
+						return
+					}
+					select {
+					case <-time.After(5 * time.Millisecond):
+					case <-ctx.Done():
+						return
+					}
+				}
+			}()
+			got, ok, err := automi.FromChan(ch).Sample(20 * time.Millisecond).First(ctx)
+			if err != nil || !ok || got < 1 {
+				t.Fatalf("First() = (%v, %v, %v)", got, ok, err)
+			}
+			cancel()
 		})
 	})
 }

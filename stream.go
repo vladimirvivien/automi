@@ -105,11 +105,6 @@ func (s Stream[T]) Collect(ctx context.Context) ([]T, error) {
 	return out, nil
 }
 
-// Each invokes fn for every element emitted by the stream, ignoring ErrSkip.
-func (s Stream[T]) Each(ctx context.Context, fn func(context.Context, T) error) error {
-	return s.Into(ctx, ToFunc(fn))
-}
-
 // Reduce folds all stream elements into a single accumulated value starting from init.
 func (s Stream[T]) Reduce[U any](ctx context.Context, init U, fn func(U, T) U) (U, error) {
 	if fn == nil {
