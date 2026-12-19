@@ -135,21 +135,37 @@ func BenchmarkParEach(b *testing.B) {
 	}
 }
 
-func BenchmarkStepThenChain(b *testing.B) {
+func BenchmarkPolicyNoOp(b *testing.B) {
 	data := makeBenchData(10000)
 	ctx := b.Context()
-	step := automi.Do(func(_ context.Context, n int) (int, error) {
-		return n + 1, nil
-	}).Then(automi.Chain(
-		automi.Do(func(_ context.Context, n int) (int, error) { return n * 2, nil }),
-		automi.Do(func(_ context.Context, n int) (int, error) { return n - 1, nil }),
-	))
+	pol := automi.NewPolicy()
 	b.ReportAllocs()
 	b.ResetTimer()
 
 	for b.Loop() {
 		err := automi.FromSlice(data).
-			ParMap(step, automi.Workers(1)).
+			ParMap(func(_ context.Context, n int) (int, error) {
+				return n + 1, nil
+			}, automi.Workers(1), pol).
+			Into(ctx, automi.Discard[int]())
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkPolicyWithBreakerRetry(b *testing.B) {
+	data := makeBenchData(10000)
+	ctx := b.Context()
+	pol := automi.NewPolicy().Retry(2, 0).CircuitBreaker(5, time.Second)
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for b.Loop() {
+		err := automi.FromSlice(data).
+			TryMap(func(_ context.Context, n int) (int, error) {
+				return n + 1, nil
+			}, pol).
 			Into(ctx, automi.Discard[int]())
 		if err != nil {
 			b.Fatal(err)

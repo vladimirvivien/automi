@@ -355,74 +355,55 @@ func TestErrorIntoStageCoverage(t *testing.T) {
 }
 
 func TestErrorIntoGuardrailsAndFailFastBoundaries(t *testing.T) {
-	t.Run("Step policies run before ErrorInto and take precedence", func(t *testing.T) {
+	t.Run("Policy runs before ErrorInto and escaping errors route to ErrorInto", func(t *testing.T) {
 		var attempts atomic.Int32
 		var transientSink []error
 
 		// Transient error recovers after 1 retry -> ErrorInto receives nothing.
-		stepRetryRecovered := automi.Do(func(_ context.Context, n int) (int, error) {
-			if n == 2 && attempts.Add(1) == 1 {
-				return 0, errors.New("transient")
-			}
-			return n, nil
-		}).Retry(2, 0)
-
+		retryPol := automi.NewPolicy().Retry(2, 0)
 		got, err := automi.FromSlice([]int{1, 2, 3}).
-			TryMap(stepRetryRecovered).
+			TryMap(func(_ context.Context, n int) (int, error) {
+				if n == 2 && attempts.Add(1) == 1 {
+					return 0, errors.New("transient")
+				}
+				return n, nil
+			}, retryPol).
 			ErrorInto(automi.ToSlice(&transientSink)).
 			Collect(t.Context())
 		if err != nil || !slices.Equal(got, []int{1, 2, 3}) || len(transientSink) != 0 {
-			t.Fatalf("step retry recovered = (%v, %v, errs=%v)", got, err, transientSink)
+			t.Fatalf("policy retry recovered = (%v, %v, errs=%v)", got, err, transientSink)
 		}
 
-		// Step.Recover supplies fallback -> ErrorInto receives nothing.
+		// Plain-Go fallback inside callback -> ErrorInto receives nothing.
 		var recoverSink []error
-		stepRecover := automi.Do(func(_ context.Context, n int) (int, error) {
-			if n == 2 {
-				return 0, errors.New("boom")
-			}
-			return n, nil
-		}).Recover(func(_ context.Context, n int, _ error) (int, error) {
-			return -n, nil
-		})
-
 		got, err = automi.FromSlice([]int{1, 2, 3}).
-			TryMap(stepRecover).
+			TryMap(func(ctx context.Context, n int) (int, error) {
+				var out int
+				err := retryPol.Do(ctx, func(_ context.Context) error {
+					if n == 2 {
+						return errors.New("boom")
+					}
+					out = n
+					return nil
+				})
+				if err != nil {
+					return -n, nil
+				}
+				return out, nil
+			}).
 			ErrorInto(automi.ToSlice(&recoverSink)).
 			Collect(t.Context())
 		if err != nil || !slices.Equal(got, []int{1, -2, 3}) || len(recoverSink) != 0 {
-			t.Fatalf("step recover = (%v, %v, errs=%v)", got, err, recoverSink)
-		}
-
-		// Step.OnError handles and returns ErrSkip -> ErrorInto does not receive it again.
-		var onErrCalled bool
-		var stepSink []error
-		stepOnErr := automi.Do(func(_ context.Context, n int) (int, error) {
-			if n == 2 {
-				return 0, errors.New("step failure")
-			}
-			return n, nil
-		}).OnError(func(_ context.Context, _ int, _ error) error {
-			onErrCalled = true
-			return automi.ErrSkip
-		})
-
-		got, err = automi.FromSlice([]int{1, 2, 3}).
-			TryMap(stepOnErr).
-			ErrorInto(automi.ToSlice(&stepSink)).
-			Collect(t.Context())
-		if err != nil || !onErrCalled || !slices.Equal(got, []int{1, 3}) || len(stepSink) != 0 {
-			t.Fatalf("step OnError = (%v, %v, onErr=%v, errs=%v)", got, err, onErrCalled, stepSink)
+			t.Fatalf("fallback recover = (%v, %v, errs=%v)", got, err, recoverSink)
 		}
 
 		// Escaping ErrCircuitOpen routes to ErrorInto once retries & breaker reject.
 		var cbErrs []error
-		cbStep := automi.Do(func(_ context.Context, n int) (int, error) {
-			return 0, errors.New("dep down")
-		}).CircuitBreaker(1, time.Hour)
-
+		cbPol := automi.NewPolicy().CircuitBreaker(1, time.Hour)
 		got, err = automi.FromSlice([]int{1, 2}).
-			TryMap(cbStep).
+			TryMap(func(_ context.Context, _ int) (int, error) {
+				return 0, errors.New("dep down")
+			}, cbPol).
 			ErrorInto(automi.ToSlice(&cbErrs)).
 			Collect(t.Context())
 		if err != nil || len(got) != 0 || len(cbErrs) != 2 || !errors.Is(cbErrs[1], automi.ErrCircuitOpen) {

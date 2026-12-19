@@ -167,33 +167,30 @@ func TestEndToEndConcurrentPipeline(t *testing.T) {
 			attempts = make(map[string]int)
 		)
 
-		step := automi.Do(func(_ context.Context, row []string) (record, error) {
-			mu.Lock()
-			attempts[row[0]]++
-			tryCount := attempts[row[0]]
-			mu.Unlock()
-
-			// Simulate a single transient error on id=3 recovered by Retry.
-			if row[0] == "3" && tryCount == 1 {
-				return record{}, errors.New("transient lookup error")
-			}
-			v, err := strconv.Atoi(row[1])
-			if err != nil {
-				return record{}, err
-			}
-			return record{id: row[0], val: v}, nil
-		}).
+		pol := automi.NewPolicy().
 			Retry(2, 5*time.Millisecond).
-			CircuitBreaker(5, time.Second).
-			OnError(func(_ context.Context, row []string, _ error) error {
-				mu.Lock()
-				dlq = append(dlq, row[0])
-				mu.Unlock()
-				return nil
-			})
+			CircuitBreaker(5, time.Second)
 
 		rows := automi.FromCSV(strings.NewReader(csvData), automi.SkipHeader()).
-			ParMap(step, automi.Workers(3), automi.Ordered()).
+			ParMap(func(_ context.Context, row []string) (record, error) {
+				mu.Lock()
+				attempts[row[0]]++
+				tryCount := attempts[row[0]]
+				mu.Unlock()
+
+				// Simulate a single transient error on id=3 recovered by Retry.
+				if row[0] == "3" && tryCount == 1 {
+					return record{}, errors.New("transient lookup error")
+				}
+				v, err := strconv.Atoi(row[1])
+				if err != nil {
+					mu.Lock()
+					dlq = append(dlq, row[0])
+					mu.Unlock()
+					return record{}, automi.ErrSkip
+				}
+				return record{id: row[0], val: v}, nil
+			}, automi.Workers(3), automi.Ordered(), pol).
 			Filter(func(r record) bool { return r.val >= 10 }).
 			RateLimit(100, automi.Burst(10))
 

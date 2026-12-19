@@ -69,7 +69,13 @@ func ToChan[T any](ch chan<- T, opts ...ChanOption) Sink[T] {
 }
 
 // ToFunc returns a Sink that invokes fn for each item; ErrSkip returned by fn is ignored.
-func ToFunc[T any](fn func(context.Context, T) error) Sink[T] {
+func ToFunc[T any](fn func(context.Context, T) error, opts ...FuncOption) Sink[T] {
+	var cfg funcConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt.applyFunc(&cfg)
+		}
+	}
 	return SinkFunc[T](func(ctx context.Context, seq iter.Seq2[T, error]) error {
 		if fn == nil {
 			return ErrNilFunc
@@ -78,7 +84,15 @@ func ToFunc[T any](fn func(context.Context, T) error) Sink[T] {
 			if err != nil {
 				return err
 			}
-			if serr := fn(ctx, v); serr != nil {
+			var serr error
+			if cfg.policy.isZero() {
+				serr = fn(ctx, v)
+			} else {
+				serr = cfg.policy.Do(ctx, func(callCtx context.Context) error {
+					return fn(callCtx, v)
+				})
+			}
+			if serr != nil {
 				if errors.Is(serr, ErrSkip) {
 					continue
 				}

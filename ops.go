@@ -231,9 +231,15 @@ func (s Stream[T]) Scan[U any](init U, fn func(U, T) U) Stream[U] {
 
 // TryMap transforms each element using a context-aware fallible function.
 // Returning ErrSkip drops the item; returning ErrStop ends the stream cleanly; any other error halts the stream.
-func (s Stream[T]) TryMap[U any](fn func(context.Context, T) (U, error)) Stream[U] {
+func (s Stream[T]) TryMap[U any](fn func(context.Context, T) (U, error), opts ...TryOption) Stream[U] {
 	if fn == nil {
 		return errStream[U](ErrNilFunc)
+	}
+	var cfg tryConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt.applyTry(&cfg)
+		}
 	}
 	return Stream[U]{seq: func(ctx context.Context) iter.Seq2[U, error] {
 		return func(yield func(U, error) bool) {
@@ -244,7 +250,19 @@ func (s Stream[T]) TryMap[U any](fn func(context.Context, T) (U, error)) Stream[
 					yield(zero, err)
 					return
 				}
-				out, terr := fn(cbCtx, v)
+				var (
+					out  U
+					terr error
+				)
+				if cfg.policy.isZero() {
+					out, terr = fn(cbCtx, v)
+				} else {
+					terr = cfg.policy.Do(cbCtx, func(callCtx context.Context) error {
+						var ferr error
+						out, ferr = fn(callCtx, v)
+						return ferr
+					})
+				}
 				if terr != nil {
 					terr = resolveErr(ctx, terr)
 					if errors.Is(terr, ErrSkip) {

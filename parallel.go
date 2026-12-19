@@ -13,35 +13,39 @@ type parConfig struct {
 	workers    int
 	ordered    bool
 	bufferSize int
+	policy     Policy
 }
 
-// ParOption configures ParMap concurrency, ordering, and buffering.
-type ParOption func(*parConfig)
+type parOptionFunc func(*parConfig)
 
-// Workers sets the number of concurrent worker goroutines used by ParMap.
+func (f parOptionFunc) applyPar(c *parConfig) {
+	f(c)
+}
+
+// Workers sets the number of concurrent worker goroutines used by ParMap and ParEach.
 func Workers(n int) ParOption {
-	return func(c *parConfig) {
+	return parOptionFunc(func(c *parConfig) {
 		if n > 0 {
 			c.workers = n
 		}
-	}
+	})
 }
 
-// Ordered configures ParMap to emit transformed items in their original input order
+// Ordered configures ParMap and ParEach to emit items in their original input order
 // using a bounded in-flight window.
 func Ordered() ParOption {
-	return func(c *parConfig) {
+	return parOptionFunc(func(c *parConfig) {
 		c.ordered = true
-	}
+	})
 }
 
-// BufferSize sets the maximum number of buffered or in-flight items in ParMap.
+// BufferSize sets the maximum number of buffered or in-flight items in ParMap and ParEach.
 func BufferSize(n int) ParOption {
-	return func(c *parConfig) {
+	return parOptionFunc(func(c *parConfig) {
 		if n > 0 {
 			c.bufferSize = n
 		}
-	}
+	})
 }
 
 type workerPanicError struct {
@@ -87,7 +91,20 @@ func (s Stream[T]) ParMap[U any](fn func(context.Context, T) (U, error), opts ..
 	cfg := parConfig{workers: max(runtime.GOMAXPROCS(0), 1)}
 	for _, opt := range opts {
 		if opt != nil {
-			opt(&cfg)
+			opt.applyPar(&cfg)
+		}
+	}
+	if !cfg.policy.isZero() {
+		pol := cfg.policy
+		raw := fn
+		fn = func(ctx context.Context, v T) (U, error) {
+			var out U
+			err := pol.Do(ctx, func(callCtx context.Context) error {
+				var ferr error
+				out, ferr = raw(callCtx, v)
+				return ferr
+			})
+			return out, err
 		}
 	}
 	if cfg.workers == 1 && cfg.bufferSize == 0 {

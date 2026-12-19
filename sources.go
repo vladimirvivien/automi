@@ -124,9 +124,17 @@ func FromSeq2[T any](seq iter.Seq2[T, error]) Stream[T] {
 
 // FromFunc constructs a Stream by repeatedly invoking next until it returns io.EOF.
 // Returning ErrSkip skips the current iteration without stopping the stream.
-func FromFunc[T any](next func(context.Context) (T, error)) Stream[T] {
+// When a Policy option is provided, io.EOF is translated to ErrStop before policy
+// evaluation so clean stream termination is never retried or counted by CircuitBreaker.
+func FromFunc[T any](next func(context.Context) (T, error), opts ...FuncOption) Stream[T] {
 	if next == nil {
 		return errStream[T](ErrNilFunc)
+	}
+	var cfg funcConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt.applyFunc(&cfg)
+		}
 	}
 	return Stream[T]{seq: func(ctx context.Context) iter.Seq2[T, error] {
 		return func(yield func(T, error) bool) {
@@ -137,7 +145,22 @@ func FromFunc[T any](next func(context.Context) (T, error)) Stream[T] {
 					yield(zero, err)
 					return
 				}
-				v, err := next(cbCtx)
+				var (
+					v   T
+					err error
+				)
+				if cfg.policy.isZero() {
+					v, err = next(cbCtx)
+				} else {
+					err = cfg.policy.Do(cbCtx, func(callCtx context.Context) error {
+						var ferr error
+						v, ferr = next(callCtx)
+						if errors.Is(ferr, io.EOF) {
+							return ErrStop
+						}
+						return ferr
+					})
+				}
 				if err != nil {
 					if errors.Is(err, io.EOF) {
 						return
