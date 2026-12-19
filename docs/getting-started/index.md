@@ -28,5 +28,6 @@ See [Custom Sources & Sinks](../components/extensions.md) for adapter patterns.
 - Check compiler requirements in [Installation](installation.md).
 - Build a working pipeline in the [Quickstart](quickstart.md).
 - Understand lazy fusion and goroutine bounds in the [Execution Model](execution-model.md).
+- Upgrade an existing `v0.2.x` pipeline with [Migrating from v0.2.x](migration.md).
 - Browse every stage in the [Components Index](../components/index.md).
 - Study end-to-end programs in the [Examples Gallery](../examples/index.md).

@@ -191,7 +191,7 @@ All primitives live in the root `github.com/vladimirvivien/automi` package. See 
 
 Prior major architectures remain preserved on dedicated branches:
 
-- [`v0.2.x`](https://github.com/vladimirvivien/automi/tree/v0.2.x) — `v0.2.1` multi-package generic API over `chan any` pipelines
+- [`v0.2.x`](https://github.com/vladimirvivien/automi/tree/v0.2.x) — `v0.2.1` multi-package generic API over `chan any` pipelines ([Migration Guide](https://vladimirvivien.github.io/automi/getting-started/migration/))
 - [`v0.1.0-automi-reflection`](https://github.com/vladimirvivien/automi/tree/v0.1.0-automi-reflection) — original reflection-based `v0.1.0` implementation
 
 ## License

@@ -78,6 +78,7 @@ nav:
       - Installation: getting-started/installation.md
       - Quickstart: getting-started/quickstart.md
       - Execution Model: getting-started/execution-model.md
+      - Migrating from v0.2.x: getting-started/migration.md
   - Components:
       - Overview: components/index.md
       - Sources & I/O: components/sources.md
