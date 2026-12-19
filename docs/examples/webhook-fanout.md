@@ -1,13 +1,13 @@
-# Alerts, FanOut & Concurrent Webhooks
+# Alerts, SinkRoute & Concurrent Webhooks
 
-This program debounces rapid state transitions, broadcasts each settled alert concurrently to an audit writer and an alert channel via `FanOut`, and dispatches webhook deliveries concurrently using `ParEach`.
+This program debounces rapid state transitions, broadcasts each settled alert concurrently to an audit writer and an alert channel via `SinkRoute`, and dispatches webhook deliveries concurrently using intermediate `ParEach`.
 
 ## What It Exercises
 
 - Trailing-edge burst suppression with `Debounce`
-- Concurrent multi-sink broadcast via `FanOut`
+- Concurrent multi-sink broadcast via `SinkRoute` and `Route`
 - Writer and channel sinks (`ToWriter`, `ToChan`, `CloseOnDone`)
-- Bounded concurrent terminal execution with `ParEach`
+- Bounded concurrent side-effect processing with intermediate `ParEach`
 
 ## Complete Program
 
@@ -60,32 +60,33 @@ func main() {
 	var delivered []string
 	var deliveredMu sync.Mutex
 
-	// Consume alertCh concurrently with ParEach across 3 workers.
+	// Consume alertCh concurrently with intermediate ParEach across 3 workers.
 	dispatchWG.Add(1)
 	var dispatchErr error
 	go func() {
 		defer dispatchWG.Done()
 		dispatchErr = automi.FromChan(alertCh).
-			ParEach(ctx, 3, func(_ context.Context, msg string) error {
+			ParEach(func(_ context.Context, msg string) error {
 				deliveredMu.Lock()
 				delivered = append(delivered, "webhook sent -> "+strings.TrimSpace(msg))
 				deliveredMu.Unlock()
 				return nil
-			})
+			}, automi.Workers(3)).
+			Into(ctx, automi.Discard[string]())
 	}()
 
-	formatted := settled.Map(func(s ServiceState) string {
-		return fmt.Sprintf("%s=%s\n", s.Service, s.Status)
-	})
-
-	err := automi.FanOut(ctx, formatted,
-		automi.ToWriter[string](&auditLog),
-		automi.ToChan(alertCh, automi.CloseOnDone()),
-	)
+	err := settled.
+		Map(func(s ServiceState) string {
+			return fmt.Sprintf("%s=%s\n", s.Service, s.Status)
+		}).
+		Into(ctx, automi.SinkRoute(
+			automi.Route("audit", automi.ToWriter[string](&auditLog)),
+			automi.Route("alerts", automi.ToChan(alertCh, automi.CloseOnDone())),
+		))
 	dispatchWG.Wait()
 
 	if err != nil || dispatchErr != nil {
-		fmt.Fprintf(os.Stderr, "fanout=%v dispatch=%v\n", err, dispatchErr)
+		fmt.Fprintf(os.Stderr, "route=%v dispatch=%v\n", err, dispatchErr)
 		os.Exit(1)
 	}
 
@@ -109,4 +110,4 @@ webhook sent -> payments=healthy
 webhook sent -> checkout=degraded
 ```
 
-The first two intermediate flaps (`degraded` &rarr; `down`) collapsed inside the 35ms debounce window, emitting only the settled state transitions to both downstream destinations.
+The first two intermediate flaps (`degraded` &rarr; `down`) collapsed inside the 35ms debounce window, emitting only the settled state transitions to both downstream routes.

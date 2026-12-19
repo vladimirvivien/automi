@@ -503,7 +503,7 @@
   <div class="meadow-hero__inner">
     <div class="meadow-hero__pill">
       <span class="meadow-hero__pill-dot"></span>
-      <span>v0.5 &middot; Go 1.27 Generic Methods &middot; Zero Dependencies</span>
+      <span>v0.6 &middot; Go 1.27 Generic Methods &middot; Zero Dependencies</span>
     </div>
 
     <h1 class="meadow-hero__title">
@@ -511,7 +511,7 @@
     </h1>
 
     <p class="meadow-hero__sub">
-      Fuse synchronous stages over <code>iter.Seq2</code> with zero extra goroutines, compose resilient per-item steps, and control concurrency across any source and sink.
+      Fuse synchronous stages over <code>iter.Seq2</code> with zero extra goroutines, attach reusable resilience policies to fallible nodes, and control concurrency across any source and sink.
     </p>
 
     <div class="meadow-hero__actions">
@@ -559,26 +559,28 @@
   </div>
 </div>
 
-<!-- Band 2: Composable Resilient Steps -->
+<!-- Band 2: Type-Agnostic Resilience Policies -->
 <div class="story-section story-section--flip">
   <div class="story-media">
-    <img src="{{ 'assets/images/concept-steps-resilience.png' | url }}" alt="Concept illustration of three linked processing steps featuring retry backoff, a circuit breaker shield gate, and a dead-letter side chute for failed items">
+    <img src="{{ 'assets/images/concept-steps-resilience.png' | url }}" alt="Concept illustration of three linked processing stages featuring retry backoff, a circuit breaker shield gate, and a dead-letter side chute for failed items">
   </div>
   <div class="story-copy">
-    <span class="story-tag story-tag--amber">Resilient Step Chains</span>
-    <h2>Wrap retries, breakers, and DLQs in reusable Steps</h2>
+    <span class="story-tag story-tag--amber">Resilience Policies</span>
+    <h2>Attach timeouts, retries, and breakers directly to nodes</h2>
     <p>
-      <code>Do</code>, <code>Then</code>, and <code>Chain</code> compose fallible transforms cleanly. Attach <code>Retry</code>, <code>CircuitBreaker</code>, and typed <code>OnError</code> dead-letter routing once, then run sequentially via <code>TryMap</code> or concurrently via <code>ParMap</code>.
+      <code>Policy</code> composes <code>Timeout</code>, <code>Retry</code>, and <code>CircuitBreaker</code> independently of item types. Pass the same policy to <code>FromFunc</code>, <code>TryMap</code>, <code>ParMap</code>, <code>Each</code>, <code>ParEach</code>, or <code>ToFunc</code>, and route escaping errors with <code>ErrorInto</code>.
     </p>
     <div class="light-code-card">
-<pre class="home-code-pre"><code>enrich := automi.<span class="tok-fn">Do</span>(fetchAccount).
+<pre class="home-code-pre"><code>apiPolicy := automi.<span class="tok-fn">NewPolicy</span>().
+    <span class="tok-fn">Timeout</span>(<span class="tok-num">2</span>*time.Second).
     <span class="tok-fn">Retry</span>(<span class="tok-num">3</span>, <span class="tok-num">25</span>*time.Millisecond, automi.<span class="tok-fn">Jitter</span>(<span class="tok-num">0.2</span>)).
-    <span class="tok-fn">CircuitBreaker</span>(<span class="tok-num">5</span>, <span class="tok-num">15</span>*time.Second).
-    <span class="tok-fn">OnError</span>(recordDeadLetter).
-    <span class="tok-fn">Then</span>(automi.<span class="tok-fn">Chain</span>(validateOrder, applyDiscount))</code></pre>
+    <span class="tok-fn">CircuitBreaker</span>(<span class="tok-num">5</span>, <span class="tok-num">15</span>*time.Second)
+
+enriched := orders.<span class="tok-fn">ParMap</span>(fetchAccount, automi.<span class="tok-fn">Workers</span>(<span class="tok-num">4</span>), apiPolicy).
+    <span class="tok-fn">ErrorInto</span>(dlqSink)</code></pre>
     </div>
     <div class="story-links">
-      <a href="{{ 'components/steps/' | url }}">Explore Steps &amp; Resilience &rarr;</a>
+      <a href="{{ 'components/policies/' | url }}">Explore Policies &amp; Resilience &rarr;</a>
       <a href="{{ 'examples/api-enrichment/' | url }}">See Enrichment Example &rarr;</a>
     </div>
   </div>
@@ -593,7 +595,7 @@
     <span class="story-tag story-tag--mint">Bounded Workers &amp; Batching</span>
     <h2>Bound workers, keep order, and flush on size or timer</h2>
     <p>
-      <code>ParMap</code> and <code>ParEach</code> cap concurrent goroutines cleanly, recover panics into errors, and fall back inline with zero goroutines when configured with a single worker. Pair with <code>Batch</code> to flush full slices or partial windows after idle intervals.
+      <code>ParMap</code> and intermediate <code>ParEach</code> cap concurrent goroutines, preserve order with <code>Ordered()</code>, recover panics into errors, and run inline with zero goroutines at <code>Workers(1)</code>. Pair with <code>Batch</code> to flush full slices or partial windows after idle intervals.
     </p>
     <div class="light-code-card">
 <pre class="home-code-pre"><code>ready := automi.<span class="tok-fn">FromLines</span>(logs).
@@ -622,14 +624,15 @@
   <div class="ex-tabs" role="tablist">
     <button type="button" class="ex-tab is-active" role="tab" aria-selected="true" data-ex="ex-api">API Enrichment &amp; DLQ</button>
     <button type="button" class="ex-tab" role="tab" aria-selected="false" data-ex="ex-logs">Multi-Region Logs</button>
-    <button type="button" class="ex-tab" role="tab" aria-selected="false" data-ex="ex-fanout">Alerts &amp; FanOut</button>
+    <button type="button" class="ex-tab" role="tab" aria-selected="false" data-ex="ex-fanout">Alerts &amp; SinkRoute</button>
     <button type="button" class="ex-tab" role="tab" aria-selected="false" data-ex="ex-zip">Reconciliation</button>
   </div>
 
   <div id="ex-api" class="ex-panel is-active">
     <div class="light-code-card">
 <pre class="home-code-pre"><code><span class="tok-kw">err</span> := automi.<span class="tok-fn">FromCSV</span>(strings.<span class="tok-fn">NewReader</span>(csvData), automi.<span class="tok-fn">SkipHeader</span>()).
-    <span class="tok-fn">ParMap</span>(enrichStep, automi.<span class="tok-fn">Workers</span>(<span class="tok-num">4</span>), automi.<span class="tok-fn">Ordered</span>()).
+    <span class="tok-fn">ParMap</span>(enrichOrder, automi.<span class="tok-fn">Workers</span>(<span class="tok-num">4</span>), automi.<span class="tok-fn">Ordered</span>(), apiPolicy).
+    <span class="tok-fn">ErrorInto</span>(dlqSink).
     <span class="tok-fn">Map</span>(orderToCSVRow).
     <span class="tok-fn">Into</span>(ctx, automi.<span class="tok-fn">ToCSV</span>(&amp;out))</code></pre>
     </div>
@@ -661,10 +664,10 @@
     <span class="tok-fn">Debounce</span>(<span class="tok-num">35</span>*time.Millisecond).
     <span class="tok-fn">Map</span>(formatAlertLine)
 
-<span class="tok-kw">err</span> := automi.<span class="tok-fn">FanOut</span>(ctx, formatted,
-    automi.<span class="tok-fn">ToWriter</span>[<span class="tok-ty">string</span>](&amp;auditLog),
-    automi.<span class="tok-fn">ToChan</span>(alertCh, automi.<span class="tok-fn">CloseOnDone</span>()),
-)</code></pre>
+<span class="tok-kw">err</span> := formatted.<span class="tok-fn">Into</span>(ctx, automi.<span class="tok-fn">SinkRoute</span>(
+    automi.<span class="tok-fn">Route</span>(<span class="tok-str">"audit"</span>, automi.<span class="tok-fn">ToWriter</span>[<span class="tok-ty">string</span>](&amp;auditLog)),
+    automi.<span class="tok-fn">Route</span>(<span class="tok-str">"alerts"</span>, automi.<span class="tok-fn">ToChan</span>(alertCh, automi.<span class="tok-fn">CloseOnDone</span>())),
+))</code></pre>
     </div>
     <div class="ex-panel__meta">
       <span>Debounced status updates broadcast concurrently to an audit writer and a <code>ParEach</code> webhook dispatcher.</span>
@@ -705,7 +708,7 @@
     <ul>
       <li><a href="{{ 'components/sources/' | url }}">Sources &amp; I/O</a></li>
       <li><a href="{{ 'components/transforms/' | url }}">Synchronous Transforms</a></li>
-      <li><a href="{{ 'components/steps/' | url }}">Steps &amp; Resilience</a></li>
+      <li><a href="{{ 'components/policies/' | url }}">Policies &amp; Resilience</a></li>
       <li><a href="{{ 'components/concurrency/' | url }}">Bounded Concurrency</a></li>
       <li><a href="{{ 'components/flow-control/' | url }}">Batching &amp; Flow Control</a></li>
       <li><a href="{{ 'components/combinators/' | url }}">Stream Combinators</a></li>
@@ -720,7 +723,7 @@
       <li><a href="{{ 'examples/' | url }}">Examples Gallery</a></li>
       <li><a href="{{ 'examples/api-enrichment/' | url }}">API Enrichment &amp; DLQ</a></li>
       <li><a href="{{ 'examples/log-aggregation/' | url }}">Multi-Region Log Pipeline</a></li>
-      <li><a href="{{ 'examples/webhook-fanout/' | url }}">Alerts, FanOut &amp; ParEach</a></li>
+      <li><a href="{{ 'examples/webhook-fanout/' | url }}">Alerts, SinkRoute &amp; ParEach</a></li>
       <li><a href="{{ 'examples/reconciliation/' | url }}">Stream Reconciliation</a></li>
     </ul>
   </div>

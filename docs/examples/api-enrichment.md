@@ -1,11 +1,12 @@
 # API Enrichment & Dead-Letter Queue
 
-This program reads CSV order rows, retries transient lookup errors, protects the downstream lookup with a circuit breaker, routes permanently malformed rows to an in-memory dead-letter slice, applies tier discounts via `Chain`, preserves order through `ParMap`, and writes enriched CSV output.
+This program reads CSV order rows, applies a reusable `Policy` (exponential retry with jitter and a circuit breaker), routes failed rows to a typed dead-letter sink via `ErrorInto`, preserves order through `ParMap`, and writes enriched CSV output.
 
 ## What It Exercises
 
 - `FromCSV` with `SkipHeader`
-- `Step` composition using `Do`, `Retry` (`Jitter`, `MaxDelay`), `CircuitBreaker`, `OnError`, `Chain`, and `Then`
+- Type-agnostic `Policy` (`NewPolicy`, `Retry`, `Jitter`, `MaxDelay`, `CircuitBreaker`)
+- Typed dead-letter routing via `ErrorInto`
 - Bounded ordered concurrency with `ParMap`, `Workers`, and `Ordered`
 - Streaming CSV serialization via `ToCSV`
 
@@ -22,7 +23,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -42,6 +42,10 @@ type DeadLetter struct {
 	Err error
 }
 
+func (d *DeadLetter) Error() string {
+	return fmt.Sprintf("row=%v err=%v", d.Row, d.Err)
+}
+
 func main() {
 	csvData := strings.Join([]string{
 		"order_id,customer,sku,qty",
@@ -59,17 +63,26 @@ func main() {
 	}
 
 	var transientAttempts atomic.Int32
-	var dlqMu sync.Mutex
-	var dlq []DeadLetter
+	var dlq []*DeadLetter
 
-	// Step 1: Parse CSV fields and look up unit price with transient retry.
-	parseAndPrice := automi.Do(func(_ context.Context, row []string) (Order, error) {
+	pricingPolicy := automi.NewPolicy().
+		Retry(3, 15*time.Millisecond,
+			automi.Jitter(0.2),
+			automi.MaxDelay(60*time.Millisecond),
+			automi.RetryIf(func(err error) bool {
+				var dl *DeadLetter
+				return !errors.As(err, &dl)
+			}),
+		).
+		CircuitBreaker(5, 5*time.Second)
+
+	parseAndPrice := func(_ context.Context, row []string) (Order, error) {
 		if len(row) != 4 {
-			return Order{}, errors.New("expected 4 columns")
+			return Order{}, &DeadLetter{Row: row, Err: errors.New("expected 4 columns")}
 		}
 		qty, err := strconv.Atoi(row[3])
 		if err != nil {
-			return Order{}, fmt.Errorf("invalid qty %q: %w", row[3], err)
+			return Order{}, &DeadLetter{Row: row, Err: fmt.Errorf("invalid qty %q: %w", row[3], err)}
 		}
 		// Simulate one transient failure for ord-103 before succeeding on retry.
 		if row[0] == "ord-103" && transientAttempts.Add(1) == 1 {
@@ -77,48 +90,30 @@ func main() {
 		}
 		price, ok := catalog[row[2]]
 		if !ok {
-			return Order{}, fmt.Errorf("unknown sku %q", row[2])
+			return Order{}, &DeadLetter{Row: row, Err: fmt.Errorf("unknown sku %q", row[2])}
+		}
+		if qty <= 0 {
+			return Order{}, automi.ErrSkip
+		}
+		cents := price * qty
+		if row[1] == "acme" {
+			cents = cents * 90 / 100 // 10% volume discount
 		}
 		return Order{
 			ID:       row[0],
 			Customer: row[1],
 			SKU:      row[2],
 			Qty:      qty,
-			Cents:    price * qty,
+			Cents:    cents,
 		}, nil
-	}).
-		Retry(3, 15*time.Millisecond, automi.Jitter(0.2), automi.MaxDelay(60*time.Millisecond)).
-		CircuitBreaker(5, 5*time.Second).
-		OnError(func(_ context.Context, row []string, err error) error {
-			dlqMu.Lock()
-			dlq = append(dlq, DeadLetter{Row: row, Err: err})
-			dlqMu.Unlock()
-			return automi.ErrSkip
-		})
-
-	// Step 2: Chain validation and customer discount computation.
-	applyPricingRules := automi.Chain(
-		automi.Do(func(_ context.Context, o Order) (Order, error) {
-			if o.Qty <= 0 {
-				return Order{}, automi.ErrSkip
-			}
-			return o, nil
-		}),
-		automi.Do(func(_ context.Context, o Order) (Order, error) {
-			if o.Customer == "acme" {
-				o.Cents = o.Cents * 90 / 100 // 10% volume discount
-			}
-			return o, nil
-		}),
-	)
-
-	enrichStep := parseAndPrice.Then(applyPricingRules)
+	}
 
 	var out bytes.Buffer
 	ctx := context.Background()
 
 	err := automi.FromCSV(strings.NewReader(csvData), automi.SkipHeader()).
-		ParMap(enrichStep, automi.Workers(4), automi.Ordered()).
+		ParMap(parseAndPrice, automi.Workers(4), automi.Ordered(), pricingPolicy).
+		ErrorInto(automi.ToSlice(&dlq)).
 		Map(func(o Order) []string {
 			return []string{o.ID, o.Customer, o.SKU, strconv.Itoa(o.Qty), strconv.Itoa(o.Cents)}
 		}).
@@ -132,14 +127,14 @@ func main() {
 	fmt.Print(out.String())
 	fmt.Println("=== Dead Letters ===")
 	for _, d := range dlq {
-		fmt.Printf("row=%v err=%v\n", d.Row, d.Err)
+		fmt.Println(d.Error())
 	}
 }
 ```
 
 ## Expected Output
 
-CSV rows appear in deterministic input order (`Ordered()`), while DLQ entries reflect worker completion order:
+CSV rows appear in deterministic input order (`Ordered()`), while DLQ entries reflect worker completion order on the serialized `ErrorInto` sink:
 
 ```text
 === Enriched CSV ===
@@ -151,4 +146,4 @@ row=[ord-102 globex gadget bad_qty] err=invalid qty "bad_qty": strconv.Atoi: par
 row=[ord-104 umbrella unknown_sku 1] err=unknown sku "unknown_sku"
 ```
 
-Notice `ord-103` recovered automatically on its second retry attempt while `ord-102` and `ord-104` landed cleanly in `dlq` without halting valid rows or breaking output ordering.
+`ord-103` recovers on its second retry attempt inside `pricingPolicy`, while `*DeadLetter` failures from `ord-102` and `ord-104` route to `dlq` via `ErrorInto` without halting valid rows or breaking output ordering.

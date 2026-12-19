@@ -82,7 +82,7 @@ nav:
       - Overview: components/index.md
       - Sources & I/O: components/sources.md
       - Synchronous Transforms: components/transforms.md
-      - Steps & Resilience: components/steps.md
+      - Policies & Resilience: components/policies.md
       - Bounded Concurrency: components/concurrency.md
       - Batching & Flow Control: components/flow-control.md
       - Stream Combinators: components/combinators.md
@@ -92,7 +92,7 @@ nav:
       - Overview: examples/index.md
       - API Enrichment & DLQ: examples/api-enrichment.md
       - Multi-Region Log Pipeline: examples/log-aggregation.md
-      - Alerts, FanOut & ParEach: examples/webhook-fanout.md
+      - Alerts, SinkRoute & ParEach: examples/webhook-fanout.md
       - Stream Reconciliation: examples/reconciliation.md
   - Reference:
       - API Reference: reference/api.md

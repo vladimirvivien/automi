@@ -1,10 +1,10 @@
 # Stream Combinators
 
-Combinators join multiple streams into one (`Concat`, `Merge`, `Zip`) or broadcast one stream into multiple destinations (`FanOut`). All four are package-level generic functions in `automi`.
+Multi-stream combinators join multiple `Stream` inputs into a single `Stream`: sequentially (`Concat`), concurrently (`Merge`), or in lockstep (`Zip`). All three are package-level generic functions in `automi`. For multi-sink broadcast and dynamic routing, see [`SinkRoute`](sinks.md#sinkroute).
 
-![Three vignettes illustrating Merge combining two streams into one, Zip pairing two streams like zipper teeth, and FanOut splitting one stream into three sinks](../assets/images/concept-combinators.png)
+![Three vignettes illustrating Merge combining two streams into one, Zip pairing two streams like zipper teeth, and multi-sink routing splitting one stream into three sinks](../assets/images/concept-combinators.png)
 
-See runnable combinator pipelines in [Multi-Region Log Pipeline](../examples/log-aggregation.md) (`Merge`), [Alerts, FanOut & ParEach](../examples/webhook-fanout.md) (`FanOut`), and [Stream Reconciliation](../examples/reconciliation.md) (`Zip`).
+See runnable combinator pipelines in [Multi-Region Log Pipeline](../examples/log-aggregation.md) (`Merge`) and [Stream Reconciliation](../examples/reconciliation.md) (`Zip`).
 
 ## `Concat` — Sequential Concatenation
 
@@ -64,36 +64,4 @@ err := automi.Zip(automi.FromSeq(users), automi.FromChan(scores)).
 		return fmt.Sprintf("%s=%d", p.First.ID, p.Second.Val)
 	}).
 	Into(ctx, automi.ToWriter[string](out))
-```
-
----
-
-## `FanOut` — Concurrent Multi-Sink Broadcast
-
-`FanOut[T any](ctx context.Context, s Stream[T], sinks ...Sink[T]) error` delivers every stream element concurrently to all provided sinks.
-
-- Validates every sink up front; any `nil` sink returns `ErrNilSink`.
-- Zero sinks consumes and discards the stream via `Discard[T]()`; one sink delegates directly to `s.Into(ctx, sinks[0])`.
-- Multiple sinks run in dedicated goroutines fed by bounded channels (`cap 16` per sink).
-- An upstream error or an error from any sink cancels sibling sinks, shuts down channels cleanly, awaits all sink goroutines, and returns the primary error.
-
-```go
-err := automi.FanOut(ctx, events,
-	automi.ToFunc(writeDatabase),
-	automi.ToChan(metricsCh, automi.CloseOnDone()),
-)
-```
-
-To keep a slow or failing observer sink from blocking or canceling primary sinks without changing `FanOut`'s variadic signature, wrap the observer with `BufferSink` and `IsolateErrors`:
-
-```go
-observer := automi.BufferSink(
-	automi.IsolateErrors(automi.ToFunc(pushMetrics), func(err error) {
-		slog.Warn("metrics observer failed", "err", err)
-	}),
-	64,
-	automi.DropOldest(),
-)
-
-err := automi.FanOut(ctx, events, automi.ToFunc(writeDatabase), observer)
 ```

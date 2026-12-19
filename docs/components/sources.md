@@ -44,27 +44,34 @@ scanned := automi.FromSeq2(queryRowIterator)
 
 ### `FromFunc`
 
-`FromFunc[T any](next func(context.Context) (T, error)) Stream[T]` pulls items repeatedly by calling `next(ctx)`:
+`FromFunc[T any](next func(context.Context) (T, error), opts ...FuncOption) Stream[T]` pulls items repeatedly by calling `next(ctx)`:
 
 - Return `io.EOF` or `ErrStop` to end the stream cleanly.
 - Return `ErrSkip` to skip the current turn and pull again.
 - Return any other error to stop iteration and surface that error to the terminal.
+- Pass a [`Policy`](policies.md) via `opts` to apply `Timeout`, `Retry`, and `CircuitBreaker` to each poll. `io.EOF` translates to `ErrStop` before policy evaluation so clean stream termination is never retried and never trips a breaker.
 - Passing `nil` yields `ErrNilFunc`.
 
 ```go
+pollPolicy := automi.NewPolicy().
+	Timeout(2 * time.Second).
+	Retry(3, 50*time.Millisecond, automi.Jitter(0.2))
+
 messages := automi.FromFunc(func(ctx context.Context) (gRPCMessage, error) {
 	msg, err := rpcStream.Recv()
 	if err != nil {
-		return gRPCMessage{}, err // io.EOF closes stream cleanly
+		return gRPCMessage{}, err // io.EOF closes stream cleanly without retrying
 	}
 	if msg.Heartbeat {
 		return gRPCMessage{}, automi.ErrSkip
 	}
 	return msg, nil
-})
+}, pollPolicy)
 ```
 
 ## Standard I/O Sources
+
+I/O sources accept only format and buffering options; they do not accept `Policy` because `io.Reader` takes no `context.Context` and stateful byte streams cannot safely retry mid-read.
 
 ### `FromLines`
 
@@ -95,13 +102,17 @@ skuRows := automi.FromCSV(tsvReader, automi.Comma('\t'), automi.SkipHeader())
 
 ### `FromReader`
 
-`FromReader(r io.Reader, chunkSize int) Stream[[]byte]` reads chunks of up to `chunkSize` bytes from `r`. When `chunkSize <= 0`, it defaults to **32 KiB** (`32 * 1024`). Each emitted `[]byte` is a freshly cloned slice (`slices.Clone`) so retaining slices across stages or workers never aliases the internal read buffer.
+`FromReader(r io.Reader, opts ...ReaderOption) Stream[[]byte]` reads chunks from `r`. Each emitted `[]byte` is a freshly cloned slice (`slices.Clone`) so retaining slices across stages or workers never aliases the internal read buffer.
+
+| Option | Effect |
+|---|---|
+| `ChunkSize(n int)` | Sets the maximum chunk size in bytes per slice (ignored if `n <= 0`; defaults to 32 KiB). |
 
 Passing `nil` yields `ErrNilReader`. Non-`io.EOF` read errors yield any trailing `n > 0` bytes first, then emit the error.
 
 ```go
 hasher := sha256.New()
-err := automi.FromReader(resp.Body, 64*1024).
+err := automi.FromReader(resp.Body, automi.ChunkSize(64*1024)).
 	Tap(func(chunk []byte) { hasher.Write(chunk) }).
 	Into(ctx, automi.ToWriter[[]byte](dstFile))
 ```

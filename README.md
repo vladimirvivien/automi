@@ -10,26 +10,27 @@
 [![Workflow](https://github.com/vladimirvivien/automi/actions/workflows/build-test.yaml/badge.svg)](https://github.com/vladimirvivien/automi/actions)
 [![Go Report Card](https://goreportcard.com/badge/github.com/vladimirvivien/automi)](https://goreportcard.com/report/github.com/vladimirvivien/automi)
 
-Automi is a single-package, zero-dependency Go streaming toolkit built on Go 1.27 generic methods and `iter.Seq2[T, error]`. You get bounded worker pools, size-or-time batching, overflow-aware buffering, composable step resilience, and leak-free stream combinators that connect any source to any sink.
+Automi is a single-package, zero-dependency Go streaming toolkit built on Go 1.27 generic methods and `iter.Seq2[T, error]`. You get bounded worker pools, size-or-time batching, overflow-aware buffering, reusable resilience policies, typed auxiliary error routing, dynamic sink routing, and leak-free stream combinators that connect any source to any sink.
 
 Read the full guides, component reference, and complete runnable programs on the [Automi documentation site](https://vladimirvivien.github.io/automi/):
 
 - [Getting Started & Execution Model](https://vladimirvivien.github.io/automi/getting-started/)
 - [Components Guide](https://vladimirvivien.github.io/automi/components/)
-- [Real-World Examples](https://vladimirvivien.github.io/automi/examples/) (`API Enrichment & DLQ`, `Multi-Region Log Pipeline`, `Alerts & FanOut`, `Stream Reconciliation`)
+- [Real-World Examples](https://vladimirvivien.github.io/automi/examples/) (`API Enrichment & DLQ`, `Multi-Region Log Pipeline`, `Alerts & SinkRoute`, `Stream Reconciliation`)
 
 ## Why Automi
 
 Writing concurrent pipelines in Go mixes tricky concurrency invariants directly into business logic. Automi packages bounded in-flight ordering, idle-timer batch flushing, panic recovery, and clean goroutine teardown behind a compile-time type-safe `Stream[T]` builder.
 
 - **Compile-time type safety:** `Stream[T]` methods verify input and output types across every stage at compile time without reflection.
-- **Lazy iterator fusion:** `Filter`, `Map`, `TryMap`, `Scan`, `FlatMap`, `TryFlatMap`, `Take`, `TakeWhile`, `Drop`, `DropWhile`, `Dedup`, `Tap`, and `Through` compose directly over `iter.Seq2[T, error]` without spawning goroutines or allocating channels.
-- **Structured concurrency:** `ParMap`, `ParEach`, timed `Batch`, `Buffer`, `Debounce`, `Merge`, `Zip`, `FanOut`, and `ErrorInto` manage bounded channels under a child `context.Context` and wait for every goroutine to exit before returning (`ParMap` with `Workers(1)` and no `BufferSize` runs inline without spawning goroutines).
+- **Lazy iterator fusion:** `Filter`, `Map`, `TryMap`, `Scan`, `FlatMap`, `TryFlatMap`, `Take`, `TakeWhile`, `Drop`, `DropWhile`, `Dedup`, `Tap`, `Each`, and `Through` compose directly over `iter.Seq2[T, error]` without spawning goroutines or allocating channels.
+- **Uniform node grammar:** `From*` builds streams, processing methods (including `Each` and `ParEach`) take no `context.Context` and return `Stream`, execution occurs only at terminals taking `context.Context`, and sink combinators share the `Sink*` prefix.
+- **Structured concurrency:** `ParMap`, `ParEach`, timed `Batch`, `Buffer`, `Debounce`, `Sample`, `Merge`, `Zip`, `SinkRoute`, and `ErrorInto` manage bounded channels under a child `context.Context` and wait for every goroutine to exit before returning (`ParMap` and `ParEach` with `Workers(1)` and no `BufferSize` run inline without spawning goroutines).
 - **Thin source and sink seams:** `Source[T]`, `Sink[T]`, `SinkFunc[T]`, and `FromFunc` adapt local slices, channels, iterators, and files—plus external brokers, RPC streams, and database cursors—without adding third-party dependencies to `automi`.
 
 ## Installation
 
-Automi requires Go 1.27 or later for generic methods on `Stream[T]` and `Step[In, Out]`.
+Automi requires Go 1.27 or later for generic methods on `Stream[T]`.
 
 ```sh
 go get github.com/vladimirvivien/automi
@@ -37,7 +38,7 @@ go get github.com/vladimirvivien/automi
 
 ## Quick Start
 
-A pipeline starts at a `From*` constructor, chains transformations on `Stream[T]`, and executes only when a terminal method runs (`Into`, `Collect`, `First`, `Count`, `Each`, `ParEach`, `Reduce`, `GroupBy`, or `All`).
+A pipeline starts at a `From*` constructor, chains processing methods on `Stream[T]`, and executes only when a terminal method runs (`Into`, `Collect`, `First`, `Count`, `Reduce`, `GroupBy`, or `All`).
 
 ```go
 package main
@@ -61,38 +62,31 @@ type Record struct {
 func main() {
 	csvInput := "id,val\n1,10\n2,bad\n3,30\n4,5\n"
 
-	parseRow := automi.Do(func(_ context.Context, row []string) (Record, error) {
+	apiPolicy := automi.NewPolicy().
+		Timeout(2*time.Second).
+		Retry(3, 50*time.Millisecond, automi.Jitter(0.2)).
+		CircuitBreaker(5, 30*time.Second)
+
+	parseRow := func(_ context.Context, row []string) (Record, error) {
 		v, err := strconv.Atoi(row[1])
 		if err != nil {
 			return Record{}, err
 		}
-		return Record{ID: row[0], Value: v}, nil
-	}).
-		Retry(3, 50*time.Millisecond, automi.Jitter(0.2)).
-		CircuitBreaker(5, 30*time.Second).
-		OnError(func(_ context.Context, row []string, err error) error {
-			fmt.Fprintf(os.Stderr, "skipped row %v: %v\n", row, err)
-			return nil
-		})
+		if v < 10 {
+			return Record{}, automi.ErrSkip
+		}
+		return Record{ID: row[0], Value: v * 2}, nil
+	}
 
-	validateAndScale := automi.Chain(
-		automi.Do(func(_ context.Context, r Record) (Record, error) {
-			if r.Value < 10 {
-				return Record{}, automi.ErrSkip
-			}
-			return r, nil
-		}),
-		automi.Do(func(_ context.Context, r Record) (Record, error) {
-			r.Value *= 2
-			return r, nil
-		}),
-	)
-
-	step := parseRow.Then(validateAndScale)
 	ctx := context.Background()
+	errSink := automi.SinkIsolate(automi.ToFunc(func(_ context.Context, err error) error {
+		fmt.Fprintf(os.Stderr, "skipped row: %v\n", err)
+		return nil
+	}), nil)
 
 	records := automi.FromCSV(strings.NewReader(csvInput), automi.SkipHeader()).
-		ParMap(step, automi.Workers(4), automi.Ordered()).
+		ParMap(parseRow, automi.Workers(4), automi.Ordered(), apiPolicy).
+		ErrorInto(errSink).
 		RateLimit(100, automi.Burst(10))
 
 	err := automi.Batch(records, automi.MaxSize(2), automi.MaxWait(200*time.Millisecond)).
@@ -107,14 +101,14 @@ func main() {
 }
 ```
 
-`Do`, `Chain`, and `Then` compose fallible per-item work independently of execution mode. Passing `step` to `ParMap` fans items across four workers in input order, while bad rows route to `OnError` and return `nil` so healthy records keep moving. `Batch` emits a slice once two records accumulate or `200ms` pass idle, and `Into` blocks until the pipeline drains. To route typed errors across upstream stages into auxiliary sinks or secondary Automi pipelines (`MapSink`, `StreamSink`) without wrapping stream values, attach `stream.ErrorInto(sink)` before a terminal.
+`Policy` composes `Timeout`, `Retry`, and `CircuitBreaker` independently of item types and plugs directly into `FromFunc`, `TryMap`, `ParMap`, `Each`, `ParEach`, and `ToFunc`. `ErrorInto` routes escaping typed errors across upstream stages into auxiliary sinks or secondary Automi pipelines (`SinkStream`) without wrapping stream values. `Batch` emits a slice once two records accumulate or `200ms` pass idle, and `Into` blocks until the pipeline drains.
 
-For concurrent side-effect sinks without producing a downstream value, replace `Into` with `ParEach`:
+For concurrent side-effect stages before a terminal, chain `ParEach` and terminate with `Into` (using `automi.Discard[T]()` when no downstream sink is needed):
 
 ```go
-err := records.ParEach(ctx, 4, func(ctx context.Context, r Record) error {
-	return publishRecord(ctx, r)
-})
+err := records.
+	ParEach(publishRecord, automi.Workers(4), apiPolicy).
+	Into(ctx, automi.Discard[Record]())
 ```
 
 ## Reusable Sub-Pipelines and Native Iteration
@@ -149,9 +143,9 @@ for ev, err := range combined.All(ctx) {
 
 Breaking out of the `for range` loop early cancels `Merge`'s child context and awaits both upstream channel readers before returning.
 
-## Combining Streams and Fan-Out to Multiple Sinks
+## Combining Streams and Routing to Multiple Sinks
 
-Multi-stream and multi-sink combinators coordinate cancellation automatically across branches.
+Multi-stream combinators (`Concat`, `Merge`, `Zip`) return `Stream[...]` values, and `SinkRoute` handles both multi-sink broadcast (default) and dynamic key-based routing with an optional fallback.
 
 ```go
 err := automi.Zip(automi.FromSeq(users), automi.FromChan(scores)).
@@ -160,13 +154,14 @@ err := automi.Zip(automi.FromSeq(users), automi.FromChan(scores)).
 	}).
 	Into(ctx, automi.ToCSV(auditFile))
 
-err = automi.FanOut(ctx, combined,
-	automi.ToFunc(auditHandler),
-	automi.ToChan(metricsCh, automi.CloseOnDone()),
-)
+// Broadcast when Router is omitted:
+err = combined.Into(ctx, automi.SinkRoute(
+	automi.Route("audit", automi.ToFunc(auditHandler)),
+	automi.Route("metrics", automi.ToChan(metricsCh, automi.CloseOnDone())),
+))
 ```
 
-`Zip` cancels the longer stream as soon as the shorter stream closes. `FanOut` broadcasts each item concurrently across sinks and cancels sibling sinks on the first error.
+`Zip` cancels the longer stream as soon as the shorter stream closes. `SinkRoute` delivers items concurrently across registered routes, cancels sibling sinks on the first error, and awaits teardown before returning.
 
 ## Connecting External Sources and Sinks
 
@@ -180,15 +175,17 @@ All primitives live in the root `github.com/vladimirvivien/automi` package. See 
 
 | Category | Primitives |
 |---|---|
-| **Core Types & Sentinels** | `Stream[T]`, `Source[T]`, `Sink[T]`, `SinkFunc[T]`, `Pair[A, B]`, `ErrSkip`, `ErrStop`, `ErrNilSource`, `ErrNilSink`, `ErrNilFunc`, `ErrNilReader`, `ErrNilWriter`, `ErrCircuitOpen`, `ErrInvalidRate` |
-| **Sources (`From*`)** | `From`, `FromSlice`, `FromChan`, `FromSeq`, `FromSeq2`, `FromFunc`, `FromCSV` (`Comma`, `SkipHeader`), `FromLines` (`MaxLineSize`), `FromReader` |
-| **Fused Sync Methods** | `Filter`, `Take`, `TakeWhile`, `Drop`, `DropWhile`, `Dedup`, `Tap`, `Map`, `Scan`, `TryMap`, `FlatMap`, `TryFlatMap`, `Through` |
-| **Steps & Resilience (`Step[In, Out]`)** | `Do`, `DoErr`, `Chain`, `.Then`, `.Run`, `.Timeout`, `.Retry` (`Jitter`, `MaxDelay`, `Multiplier`, `RetryIf`), `.CircuitBreaker`, `.OnError`, `.Recover` |
-| **Concurrent, Flow & Error Routing** | `ParMap` (`Workers`, `Ordered`, `BufferSize`; `Workers(1)` runs inline unless `BufferSize` is set), `ParEach`, `Batch` (`MaxSize`, `MaxWait`), `Buffer` / `BufferDrop` (`Block`, `DropOldest`, `DropNewest`), `RateLimit` (`Burst`), `Debounce`, `ErrorInto` |
-| **Combinators** | `Concat`, `Merge`, `Zip`, `FanOut` |
-| **Sinks (`To*`), Wrappers & Terminals** | `ToSlice`, `ToChan` (`CloseOnDone`), `ToFunc`, `ToWriter`, `ToCSV`, `Discard`, `MapSink`, `StreamSink`, `BufferSink`, `IsolateErrors`, `Into`, `Collect`, `First`, `Count`, `Each`, `ParEach`, `All`, `Reduce`, `GroupBy` |
+| **Core Types & Sentinels** | `Stream[T]`, `Source[T]`, `Sink[T]`, `SinkFunc[T]`, `Pair[A, B]`, `Policy`, `Routes[T]`, `ErrSkip`, `ErrStop`, `ErrNilSource`, `ErrNilSink`, `ErrNilFunc`, `ErrNilReader`, `ErrNilWriter`, `ErrCircuitOpen`, `ErrInvalidRate`, `ErrUnknownRoute`, `ErrDuplicateRoute` |
+| **Sources (`From*`)** | `From`, `FromSlice`, `FromChan`, `FromSeq`, `FromSeq2`, `FromFunc` (`Policy`), `FromCSV` (`Comma`, `SkipHeader`), `FromLines` (`MaxLineSize`), `FromReader` (`ChunkSize`) |
+| **Fused Sync Methods** | `Filter`, `Take`, `TakeWhile`, `Drop`, `DropWhile`, `Dedup`, `Tap`, `Each` (`Policy`), `Map`, `Scan`, `TryMap` (`Policy`), `FlatMap`, `TryFlatMap`, `Through` |
+| **Resilience (`Policy`)** | `NewPolicy`, `.Timeout`, `.Retry` (`Jitter`, `MaxDelay`, `Multiplier`, `RetryIf`), `.CircuitBreaker`, `.Do` |
+| **Concurrent, Flow & Error Routing** | `ParMap` / `ParEach` (`Workers`, `Ordered`, `BufferSize`, `Policy`), `Batch` (`MaxSize`, `MaxWait`), `Buffer` / `BufferDrop` (`Block`, `DropOldest`, `DropNewest`), `RateLimit` (`Burst`), `Debounce`, `Sample`, `ErrorInto` |
+| **Multi-Stream Combinators** | `Concat`, `Merge`, `Zip` |
+| **Leaf Sinks (`To*` + `Discard`)** | `ToSlice`, `ToChan` (`CloseOnDone`), `ToFunc` (`Policy`), `ToWriter`, `ToCSV` (`Comma`), `Discard` |
+| **Sink Combinators (`Sink*`)** | `SinkFunc`, `SinkStream`, `SinkIsolate`, `SinkRoute` (`Route`, `Fallback`, `Router`, `Routes[T]`) |
+| **Terminals** | `Into`, `Collect`, `First`, `Count`, `All`, `Reduce`, `GroupBy` |
 
-*Note: `Batch` and `Zip` are package-level functions alongside `Concat`, `Merge`, and `FanOut` because Go's generic type rules disallow methods on `Stream[T]` whose return type instantiates `Stream` with a composite or generic wrapper of `T` (`Stream[[]T]` or `Stream[Pair[T, U]]`).*
+*Note: `Batch` and `Zip` are package-level functions alongside `Concat` and `Merge` because Go's generic type rules disallow methods on `Stream[T]` whose return type instantiates `Stream` with a composite or generic wrapper of `T` (`Stream[[]T]` or `Stream[Pair[T, U]]`).*
 
 ## Earlier Releases
 

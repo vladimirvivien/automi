@@ -1,6 +1,6 @@
 # Quickstart
 
-This tutorial builds a complete Automi pipeline that parses CSV input with retries, a circuit breaker, dead-letter handling, bounded concurrent workers, rate limiting, and size-or-time batching.
+This tutorial builds a complete Automi pipeline that parses CSV input with a reusable resilience `Policy`, routes bad rows through `ErrorInto`, runs bounded concurrent workers, paces throughput, and flushes size-or-time batches.
 
 ## Build the Pipeline
 
@@ -28,43 +28,32 @@ type Record struct {
 func main() {
 	csvInput := "id,val\n1,10\n2,bad\n3,30\n4,5\n5,25\n"
 
-	// Wrap row parsing with exponential retry backoff, a circuit breaker,
-	// and a typed error handler that drops bad rows without halting.
-	parseRow := automi.Do(func(_ context.Context, row []string) (Record, error) {
+	apiPolicy := automi.NewPolicy().
+		Timeout(2*time.Second).
+		Retry(3, 25*time.Millisecond, automi.Jitter(0.2)).
+		CircuitBreaker(5, 30*time.Second)
+
+	parseAndScale := func(_ context.Context, row []string) (Record, error) {
 		v, err := strconv.Atoi(row[1])
 		if err != nil {
 			return Record{}, err
 		}
-		return Record{ID: row[0], Value: v}, nil
-	}).
-		Retry(3, 25*time.Millisecond, automi.Jitter(0.2)).
-		CircuitBreaker(5, 30*time.Second).
-		OnError(func(_ context.Context, row []string, err error) error {
-			fmt.Fprintf(os.Stderr, "skipped row %v: %v\n", row, err)
-			return nil
-		})
+		if v < 10 {
+			return Record{}, automi.ErrSkip
+		}
+		return Record{ID: row[0], Value: v * 2}, nil
+	}
 
-	// Chain two same-type validation and scaling steps per record.
-	validateAndScale := automi.Chain(
-		automi.Do(func(_ context.Context, r Record) (Record, error) {
-			if r.Value < 10 {
-				return Record{}, automi.ErrSkip
-			}
-			return r, nil
-		}),
-		automi.Do(func(_ context.Context, r Record) (Record, error) {
-			r.Value *= 2
-			return r, nil
-		}),
-	)
+	errSink := automi.SinkIsolate(automi.ToFunc(func(_ context.Context, err error) error {
+		fmt.Fprintf(os.Stderr, "skipped row: %v\n", err)
+		return nil
+	}), nil)
 
-	step := parseRow.Then(validateAndScale)
 	ctx := context.Background()
 
-	// Stream CSV rows, execute the step chain across 4 ordered workers,
-	// and pace downstream emission to at most 100 items/sec.
 	records := automi.FromCSV(strings.NewReader(csvInput), automi.SkipHeader()).
-		ParMap(step, automi.Workers(4), automi.Ordered()).
+		ParMap(parseAndScale, automi.Workers(4), automi.Ordered(), apiPolicy).
+		ErrorInto(errSink).
 		RateLimit(100, automi.Burst(10))
 
 	// Flush whenever 2 records collect or 200ms elapse idle.
@@ -89,7 +78,7 @@ go run .
 You see output similar to:
 
 ```text
-skipped row [2 bad]: strconv.Atoi: parsing "bad": invalid syntax
+skipped row: strconv.Atoi: parsing "bad": invalid syntax
 flushed batch: [{ID:1 Value:20} {ID:3 Value:60}]
 flushed batch: [{ID:5 Value:50}]
 ```
@@ -97,22 +86,24 @@ flushed batch: [{ID:5 Value:50}]
 ## How the Stages Work Together
 
 1. `FromCSV(..., SkipHeader())` discards the `id,val` header and emits each row lazily.
-2. `parseRow` retries transient errors up to 3 attempts, protects downstream calls with `CircuitBreaker`, and sends failed rows (`[2 bad]`) to `OnError`, which returns `nil` to convert the failure into `ErrSkip`.
-3. `validateAndScale` chains filtering (`r.Value < 10` returns `ErrSkip`) with a transform (`r.Value *= 2`), then `parseRow.Then(validateAndScale)` joins them into a single `Step[[]string, Record]`.
-4. `ParMap(..., Workers(4), Ordered())` runs that composite step concurrently across four workers while keeping `[1, 3, 5]` in original input order.
+2. `apiPolicy` applies a 2-second timeout per attempt, up to 3 retry attempts with jittered backoff, and a circuit breaker around each item invocation.
+3. `ParMap(..., Workers(4), Ordered(), apiPolicy)` runs across four workers while keeping `[1, 3, 5]` in original input order.
+4. `ErrorInto(errSink)` intercepts parse errors escaping `ParMap` and sends them to the isolated error sink while valid rows continue flowing.
 5. `Batch(..., MaxSize(2), MaxWait(200ms))` flushes `[1, 3]` as a full pair, then flushes the final `[5]` partial batch when the CSV reader reaches EOF.
 
-## Concurrent Side-Effect Variant with `ParEach`
+## Concurrent Side-Effect Stage with `ParEach`
 
-When your pipeline finishes with a fallible side effect (such as publishing messages or writing database rows) rather than producing downstream items, terminate directly with `ParEach`:
+When a pipeline performs fallible side effects (such as publishing messages or writing database rows) before a terminal, chain `ParEach` and execute with `Into`:
 
 ```go
-err := records.ParEach(ctx, 4, func(ctx context.Context, r Record) error {
-	fmt.Printf("published: %+v\n", r)
-	return nil
-})
+err := records.
+	ParEach(func(ctx context.Context, r Record) error {
+		fmt.Printf("published: %+v\n", r)
+		return nil
+	}, automi.Workers(4), apiPolicy).
+	Into(ctx, automi.Discard[Record]())
 ```
 
-`ParEach` runs up to 4 concurrent workers, ignores `ErrSkip`, cancels sibling workers on the first non-skip error, and blocks until teardown completes.
+`ParEach` runs up to 4 concurrent workers, supports `Ordered()`, `BufferSize()`, `Policy`, and `ErrorInto`, cancels sibling workers on the first unhandled error, and forwards each processed item downstream.
 
 Next: inspect how Automi executes lazy fusion versus async boundaries in the [Execution Model](execution-model.md).

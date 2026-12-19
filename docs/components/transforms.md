@@ -43,12 +43,32 @@ changes := automi.FromChan(sensorReadings).Dedup(func(a, b float64) bool { retur
 
 ### `Tap`
 
-`(s Stream[T]) Tap(fn func(T)) Stream[T]` runs `fn(v)` as an inline side effect and forwards the unmodified value downstream. Use `Tap` for metrics, counters, or structured debug logs without breaking method chaining. Passing `nil` yields `ErrNilFunc`.
+`(s Stream[T]) Tap(fn func(T)) Stream[T]` runs `fn(v)` as an inline side effect and forwards the unmodified value downstream. Use `Tap` for infallible metrics, counters, or structured debug logs without breaking method chaining. Passing `nil` yields `ErrNilFunc`.
 
 ```go
 observed := stream.Tap(func(ev OrderEvent) {
 	processedCounter.Add(1)
 })
+```
+
+### `Each`
+
+`(s Stream[T]) Each(fn func(context.Context, T) error, opts ...EachOption) Stream[T]` is the fallible counterpart to `Tap`. It invokes `fn(ctx, v)` inline per item and forwards `v` unchanged downstream:
+
+- Returning `nil` emits `v` downstream.
+- Returning `ErrSkip` drops `v` and continues.
+- Returning `ErrStop` ends the stream cleanly without an error.
+- Returning any other error routes through upstream-scoped `ErrorInto` sinks or halts the stream.
+- Pass a [`Policy`](policies.md) via `opts` to attach `Timeout`, `Retry`, and `CircuitBreaker`.
+- Passing `nil` yields `ErrNilFunc`.
+
+```go
+err := automi.FromSlice(orders).
+	Each(func(ctx context.Context, o Order) error {
+		return auditClient.Record(ctx, o)
+	}, apiPolicy).
+	ErrorInto(auditErrSink).
+	Into(ctx, automi.Discard[Order]())
 ```
 
 ## Generic Type-Changing Methods
@@ -78,14 +98,14 @@ runningTotals := automi.FromChan(payments).Scan(0, func(sum, cents int) int {
 
 ### `TryMap`
 
-`(s Stream[T]) TryMap[U any](fn func(context.Context, T) (U, error)) Stream[U]` executes a context-aware fallible transform per item:
+`(s Stream[T]) TryMap[U any](fn func(context.Context, T) (U, error), opts ...TryOption) Stream[U]` executes a context-aware fallible transform per item:
 
 - Returning `nil` emits the transformed value.
 - Returning `ErrSkip` drops the item and continues streaming.
 - Returning `ErrStop` ends the stream cleanly without an error and triggers upstream unwinding.
-- Returning any other error stops iteration and surfaces that error to the terminal.
-
-Any `Step[T, U]` matches `fn`'s signature and passes directly to `TryMap`. Passing `nil` yields `ErrNilFunc`.
+- Returning any other error routes through upstream-scoped `ErrorInto` sinks or halts iteration.
+- Pass a [`Policy`](policies.md) via `opts` to apply `Timeout`, `Retry`, and `CircuitBreaker`.
+- Passing `nil` yields `ErrNilFunc`.
 
 ```go
 parsed := automi.FromLines(rawMetrics).
@@ -95,12 +115,12 @@ parsed := automi.FromLines(rawMetrics).
 			return Metric{}, automi.ErrSkip
 		}
 		return m, err
-	})
+	}, apiPolicy)
 ```
 
 ### `FlatMap` and `TryFlatMap`
 
-`(s Stream[T]) FlatMap[U any](fn func(T) iter.Seq[U]) Stream[U]` expands each input item into zero, one, or many downstream items returned as a standard `iter.Seq[U]`. `(s Stream[T]) TryFlatMap[U any](fn func(context.Context, T) iter.Seq2[U, error]) Stream[U]` provides the context-aware, fallible counterpart: pairs with `ErrSkip` are skipped, `ErrStop` ends the stream cleanly, and any other error stops iteration. Returning `nil` from `fn` skips emitting items for that input.
+`(s Stream[T]) FlatMap[U any](fn func(T) iter.Seq[U]) Stream[U]` expands each input item into zero, one, or many downstream items returned as a standard `iter.Seq[U]`. `(s Stream[T]) TryFlatMap[U any](fn func(context.Context, T) iter.Seq2[U, error]) Stream[U]` provides the context-aware, fallible counterpart: pairs with `ErrSkip` are skipped, `ErrStop` ends the stream cleanly, and any other error routes through `ErrorInto` or stops iteration. Returning `nil` from `fn` skips emitting items for that input.
 
 Both methods check `ctx.Err()` on every yielded inner item and stop immediately if `ctx` cancels or a downstream stage (such as `Take`) exits early. Passing `nil` yields `ErrNilFunc`.
 

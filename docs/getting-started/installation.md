@@ -1,6 +1,6 @@
 # Installation
 
-Automi requires **Go 1.27** or later. Concrete generic methods on `Stream[T]` (`Map[U]`, `TryMap[U]`, `ParMap[U]`, `FlatMap[U]`, `Through[U]`, `Reduce[U]`, `GroupBy[K]`) and `Step[In, Out]` (`Then[Next]`) depend on Go 1.27 toolchain support.
+Automi requires **Go 1.27** or later. Concrete generic methods on `Stream[T]` (`Map[U]`, `Scan[U]`, `TryMap[U]`, `ParMap[U]`, `FlatMap[U]`, `TryFlatMap[U]`, `Through[U]`, `ErrorInto[E]`, `Reduce[U]`, `GroupBy[K]`) depend on Go 1.27 toolchain support.
 
 ## Add the Dependency
 
